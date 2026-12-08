@@ -59,7 +59,8 @@ func TestFeedbackSetupPlanApplyPreservesUnrelatedYAMLAndReplays(t *testing.T) {
 	if err != nil || string(unchanged) != before {
 		t.Fatalf("planning changed config: %q err=%v", unchanged, err)
 	}
-	result, err := ApplyFeedbackSetup(plan, "setup-example-feedback", time.Date(2026, 9, 5, 5, 0, 0, 0, time.UTC))
+	generated := time.Date(2026, 9, 5, 5, 0, 0, 0, time.UTC)
+	result, err := ApplyFeedbackSetup(plan, "setup-example-feedback", generated)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestFeedbackSetupPlanApplyPreservesUnrelatedYAMLAndReplays(t *testing.T) {
 	if replayPlan.Status != "already_configured" || replayPlan.ConfirmationRequired {
 		t.Fatalf("replay plan=%#v", replayPlan)
 	}
-	replay, err := ApplyFeedbackSetup(replayPlan, "setup-example-feedback", time.Now())
+	replay, err := ApplyFeedbackSetup(replayPlan, "setup-example-feedback", generated.Add(time.Minute))
 	if err != nil || replay.Status != "configured" || !replay.Replayed || replay.PlanID != result.PlanID {
 		t.Fatalf("replay=%#v err=%v", replay, err)
 	}
@@ -270,7 +271,7 @@ func TestFeedbackSetupRecoversPendingReceiptFromConfigDigest(t *testing.T) {
 	if err := durableWriteFeedbackConfig(path, plan.next); err != nil {
 		t.Fatal(err)
 	}
-	result, err := ApplyFeedbackSetup(plan, key, time.Now())
+	result, err := ApplyFeedbackSetup(plan, key, generated.Add(time.Minute))
 	if err != nil || !result.Replayed || result.Status != "configured" || !result.GeneratedAt.Equal(generated) {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
