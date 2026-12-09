@@ -59,13 +59,15 @@ type AddRepositoryRequest struct {
 }
 
 type RepositoryStatusRequest struct {
-	RepoID string `json:"repo_id"`
+	RepoID           string `json:"repo_id"`
+	DiscoverBindings bool   `json:"discover_bindings,omitempty"`
 }
 
 type RepositoryStatus struct {
 	RepoID                     string                    `json:"repo_id"`
 	SuggestedRepoID            string                    `json:"suggested_repo_id,omitempty"`
 	AvailableBindings          []string                  `json:"available_bindings,omitempty"`
+	AvailableBindingCount      int                       `json:"available_binding_count,omitempty"`
 	Owner                      string                    `json:"owner"`
 	Name                       string                    `json:"name"`
 	APIBaseURL                 string                    `json:"api_base_url"`
