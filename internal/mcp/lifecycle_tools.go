@@ -22,14 +22,15 @@ type repoStatusArgs struct {
 }
 
 type repoStatusResult struct {
-	RepoID            string                    `json:"repo_id,omitempty"`
-	SelectedRepoID    string                    `json:"selected_repo_id,omitempty"`
-	SuggestedRepoID   string                    `json:"suggested_repo_id,omitempty"`
-	AvailableBindings []string                  `json:"available_bindings,omitempty"`
-	BindingState      string                    `json:"binding_state"`
-	Runtime           RuntimeContext            `json:"runtime"`
-	Status            *service.RepositoryStatus `json:"status,omitempty"`
-	Diagnostics       []lifecycleDiagnostic     `json:"diagnostics,omitempty"`
+	RepoID                string                    `json:"repo_id,omitempty"`
+	SelectedRepoID        string                    `json:"selected_repo_id,omitempty"`
+	SuggestedRepoID       string                    `json:"suggested_repo_id,omitempty"`
+	AvailableBindings     []string                  `json:"available_bindings,omitempty"`
+	AvailableBindingCount *int                      `json:"available_binding_count,omitempty"`
+	BindingState          string                    `json:"binding_state"`
+	Runtime               RuntimeContext            `json:"runtime"`
+	Status                *service.RepositoryStatus `json:"status,omitempty"`
+	Diagnostics           []lifecycleDiagnostic     `json:"diagnostics,omitempty"`
 }
 
 type lifecycleDiagnostic struct {
@@ -56,7 +57,22 @@ func (s *Server) callRepoStatus(ctx context.Context, id *json.RawMessage, args j
 		return
 	}
 	if strings.TrimSpace(a.RepoID) == "" {
-		result := repoStatusResult{BindingState: "nothing_bound", Runtime: s.runtimeContext, Diagnostics: []lifecycleDiagnostic{{Code: "nothing_bound", Message: "no repository binding requested", Remediation: "retry repo_status with repo_id set to the stable owner/name binding; CLI fallback: gitcode-mcp repo status --repo OWNER/NAME --format json"}}}
+		status, err := s.svc.RepositoryStatus(ctx, service.RepositoryStatusRequest{DiscoverBindings: true})
+		if err != nil {
+			s.writeOperationalError(id, err, domainErrorContext{Operation: "repo_status"})
+			return
+		}
+		result := repoStatusResult{
+			BindingState:          status.BindingState,
+			Runtime:               s.runtimeContext,
+			AvailableBindings:     status.AvailableBindings,
+			AvailableBindingCount: &status.AvailableBindingCount,
+		}
+		if status.BindingState == "selection_required" {
+			result.Diagnostics = []lifecycleDiagnostic{{Code: "selection_required", Message: "no repository selected", Remediation: "choose the intended stable id from available_bindings and pass it as repo_id"}}
+		} else {
+			result.Diagnostics = []lifecycleDiagnostic{{Code: "nothing_bound", Message: "no repository bindings in the effective cache", Remediation: "ask the operator to configure a repository binding for this instance"}}
+		}
 		s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: repoStatusText(result)}}, StructuredContent: result})
 		return
 	}
@@ -100,7 +116,18 @@ func repoStatusText(result repoStatusResult) string {
 		parts = append(parts, "config_reference="+result.Runtime.ConfigReference)
 	}
 	if len(result.AvailableBindings) > 0 {
-		parts = append(parts, "available_bindings="+strings.Join(result.AvailableBindings, ","))
+		if result.AvailableBindingCount != nil {
+			quotedBindings, _ := json.Marshal(result.AvailableBindings)
+			parts = append(parts, "available_bindings="+string(quotedBindings))
+		} else {
+			parts = append(parts, "available_bindings="+strings.Join(result.AvailableBindings, ","))
+		}
+	}
+	if result.AvailableBindingCount != nil {
+		parts = append(parts, fmt.Sprintf("available_binding_count=%d", *result.AvailableBindingCount))
+		if len(result.Diagnostics) > 0 {
+			parts = append(parts, result.Diagnostics[0].Remediation)
+		}
 	}
 	return strings.Join(parts, " ")
 }
@@ -221,7 +248,7 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 		if len(result.Collections) == 0 {
 			result.Diagnostics = append(result.Diagnostics, lifecycleDiagnostic{
 				Code: "service_sync_selection_unavailable", ErrorClass: "compatibility",
-				Message: "the daemon did not report admitted collection intent; no collection list is inferred",
+				Message:     "the daemon did not report admitted collection intent; no collection list is inferred",
 				Remediation: "inspect the job status and update the daemon to report admitted sync collections",
 			})
 		}

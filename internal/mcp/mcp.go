@@ -392,6 +392,8 @@ type toolContentItem struct {
 
 var sourceKindEnums = []string{"issue", "issue_comment", "wiki", "pull_request", "pr_comment"}
 
+const cachedSourceKindDescription = "Cached source kind: issue, issue_comment, wiki, pull_request, pr_comment, or a locally ingested kind."
+
 type ToolAccess string
 
 const (
@@ -485,7 +487,7 @@ var toolDefs = []toolDefinition{
 				"title_contains": {Type: "string", Description: "Literal case-sensitive Unicode title substring; no regex or wildcard expansion."},
 				"provenance":     {Type: "string", Description: "Cached source provenance filter (live, fixture, remote, projection, bridge)."},
 				"mode":           {Type: "string", Description: "hybrid (default) or deterministic full_text retrieval.", Enum: []string{service.SearchModeHybrid, service.SearchModeFullText}, Default: service.SearchModeHybrid},
-				"kind":           {Type: "string", Description: "Cached source kind filter, including locally ingested kinds."},
+				"kind":           {Type: "string", Description: cachedSourceKindDescription},
 				"limit":          {Type: "integer", Description: "Maximum results.", Minimum: float64Ptr(1), Maximum: float64Ptr(100), Default: 20.0},
 				"offset":         {Type: "integer", Description: "Result offset.", Minimum: float64Ptr(0), Default: 0.0},
 			},
@@ -511,7 +513,7 @@ var toolDefs = []toolDefinition{
 			Type: "object",
 			Properties: map[string]schemaProp{
 				"repo_id":        {Type: "string", Description: "Configured repository id.", MinLength: 1},
-				"kind":           {Type: "string", Description: "Cached source kind filter, including locally ingested kinds."},
+				"kind":           {Type: "string", Description: cachedSourceKindDescription},
 				"provenance":     {Type: "string", Description: "Cached source provenance filter (live, fixture, remote, projection, bridge)."},
 				"status":         {Type: "string", Description: "Source status filter."},
 				"labels":         {Type: "array", Items: &schemaProp{Type: "string"}, Description: "Exact case-sensitive label names."},
@@ -635,8 +637,8 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "repo_status",
-		Description: "Report configured repository binding and cache readiness state.",
-		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured repository id. Omit for nothing-bound status."}}},
+		Description: "Discover configured repository IDs when repo_id is omitted, or report readiness for the selected repository. Cache-only; does not select a repository automatically.",
+		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured stable repository id. Omit to discover bindings in the effective cache."}}},
 	},
 	{
 		Name:        "service_status",
@@ -1306,7 +1308,8 @@ func (s *Server) callSearchSources(ctx context.Context, id *json.RawMessage, arg
 		text += fmt.Sprintf("fallback_reason: %s\n", results.FallbackReason)
 	}
 	for _, r := range results.Results {
-		text += fmt.Sprintf("%d %.6f %s:%s\n", r.Rank, r.Match.FusionScore, r.Path, r.Snippet)
+		quotedID, _ := json.Marshal(r.ID)
+		text += fmt.Sprintf("%d %.6f stable_source_id=%s %s:%s\n", r.Rank, r.Match.FusionScore, quotedID, r.Path, r.Snippet)
 	}
 
 	s.writeToolResult(id, toolCallResult{

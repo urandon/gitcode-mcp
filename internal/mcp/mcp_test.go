@@ -1768,8 +1768,8 @@ func TestMCPLifecycleTools(t *testing.T) {
 	statusCall := call("repo_status", map[string]any{})
 	var status repoStatusResult
 	decodeStructured(t, statusCall, &status)
-	if status.BindingState != "nothing_bound" {
-		t.Fatalf("repo_status binding_state=%q", status.BindingState)
+	if status.BindingState != "selection_required" || !reflect.DeepEqual(status.AvailableBindings, []string{"empty-repo", "fixture-a"}) {
+		t.Fatalf("repo_status discovery = %+v", status)
 	}
 
 	syncCall := call("sync_live", map[string]any{"repo_id": "fixture-a", "issues": true, "remote_alias": "issue:42", "idempotency_key": "mcp-lifecycle-sync-issue-42"})

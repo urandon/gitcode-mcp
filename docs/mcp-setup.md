@@ -44,8 +44,9 @@ provider request. Get/history do not accept these query fields. See
 
 CLI `list` / `search` (`search_sources` alias) and MCP `list_sources` /
 `search_sources` share source filters and service results. Both accept
-`provenance` (`--provenance`) and extensible cached `kind` values, including
-locally ingested records. Omit a filter to include all values. A filter with no
+`provenance` (`--provenance`) and extensible cached `kind` values. Built-in
+kinds include `issue`, `issue_comment`, `wiki`, `pull_request`, and
+`pr_comment`; locally ingested kinds remain valid. Omit a filter to include all values. A filter with no
 matching records is not a request to sync or repair the cache.
 
 Both default to 20 results, accept explicit limits 1..100 and a nonnegative
@@ -57,6 +58,9 @@ contract and is not truncated by the source-list default.
 Search defaults to hybrid with visible fallback evidence; explicit `full_text`
 does not call an embedding provider. CLI JSON and MCP `structuredContent`
 contain the same service result, including provenance, citations and fallback.
+The MCP text hit includes a JSON-quoted `stable_source_id` (the structured
+hit's `id`). Pass that string value unchanged to `get_source` with the same
+`repo_id`; the displayed path is not a cache identity.
 Error envelopes differ: CLI uses `failure_class` and an exit code, while MCP
 uses JSON-RPC `error.data.code`.
 
@@ -389,7 +393,7 @@ Tools are available in both transport modes. Read-only mode lists the cache/read
 | `sync_status` | Check sync status for a source or the whole cache |
 | `export_snapshot` | Export a deterministic snapshot |
 | `diff_snapshot` | Diff two snapshots |
-| `repo_status` | Report repository binding plus binary identity, cache schema compatibility, issue/comment counts, and issue-comment queue state |
+| `repo_status` | Discover configured stable repository IDs, or report a selected binding's binary, schema and cache status |
 | `get_repo_metadata` | Explicit bounded live repository identity, optional provider-reported `private` and default branch; not an independent accessibility check or cache binding status |
 | `list_repo_labels` | Explicit complete bounded live standalone-label list with cache refresh, including read-only descriptions |
 | `create_repo_label` | Audited standalone label definition by name/color; never assigns an issue; caller key and live intent required |
@@ -435,7 +439,23 @@ Tools are available in both transport modes. Read-only mode lists the cache/read
 
 MCP write tools require `write_mode: "live"` and use the same service write path as CLI live writes: idempotency keys, provider confirmation, audit records, cache refresh, typed errors, and public-safe diagnostics. `feedback_status` and `prepare_feedback` are intentionally read-only and remain visible in read-only MCP sessions. Feedback readiness distinguishes `configuration_conflict`, `disabled`, `sink_missing`, `repository_unbound`, `credential_missing`, `provider_unavailable`, and `ready` without a provider probe; `tools/list` embeds that state in the `submit_feedback` definition before a model selects it. `submit_feedback` is visible only in write-enabled sessions, requires `write_mode: "live"` plus a caller-provided idempotency key, and can write only to the immutable build-owned repository (`urandon/gitcode-mcp` in official builds). Conflicting legacy runtime destinations block submission; callers cannot retarget feedback. Exact fingerprint matches return the existing issue. With `duplicate_policy: suggest`, likely matches require review or `duplicate_override: "create"`; `return_existing` selects the strongest likely match without writing. `repo_status` identifies the running binary and cache together: it reports effective binary version/commit metadata, detected and expected cache schema versions, cached issue/comment counts, and the durable issue-comment queue summary. This makes an outdated binary, pending comment drain, and missing cached comments distinguishable without consulting the live API. `sync_live` exposes unambiguous `issue_comments` and `pr_comments` selectors. Its legacy `comments` selector follows the selected parent collection: `issues + comments` drains issue comments, `pulls + comments` syncs pull request comments, and selecting both parent kinds with the generic flag is rejected before any sync work. `comments` without a parent retains pull request comment compatibility. `list_milestones` is read-only and does not require `write_mode`; it refreshes cached milestone records from the live list response. `create_issue` requires `title` and accepts `body`, `labels`, optional `milestone`, and `idempotency_key`. `update_issue` accepts the same milestone selector or `clear_milestone: true`; the fields are mutually exclusive. Milestones are resolved and validated in the configured repository before issue mutation, then verified by issue readback. Successful and idempotently replayed receipts return the resolved stable/remote milestone identity or an explicit cleared marker. `create_milestone` requires `title` and `due_on` because GitCode rejects milestone creation without a due date. The dedicated `set_issue_milestone` and `clear_issue_milestone` tools remain available and use the same resolver/readback contract because GitCode can return `milestone: null` in the immediate issue PATCH response even when assignment succeeds. `add_pr_review_comment` requires `number`, `body`, `path`, and a 1-based current-side file `line`; the adapter derives GitCode's provider coordinates and requires path/line readback before success. The deprecated `position` input is not a diff-hunk offset and, if supplied, must equal `line`. Optional `start_line` must be at or before `line`, and `end_line` must equal `line`. `list_pr_discussions` distinguishes its presentation `id` from `reply_discussion_id` and reports `replyable`; use the provider reply id only when true. `reply_pr_review_comment` requires `number`, `discussion_id`, `parent_comment_id`, and `body`; synthetic ids are live-resolved when possible and otherwise return `discussion_reply_unavailable` before POST. Successful replies still validate the parent, avoid a matching duplicate, and require discussion readback. `link_pr_issue` defaults to `strategy: "auto"`, which first calls the GitCode PR issue relation endpoint. If that endpoint is unsupported, it falls back to a deterministic PR-body marker plus `Fixes #N`. Use `strategy: "description_fallback"` to force the fallback behavior.
 
-Repository binding diagnostics use the runtime context captured when the MCP server starts; they do not re-guess paths from the request process's current directory. `repo_status` returns the effective cache path, cache-path source, and selected configuration reference. An omitted `repo_id` is `nothing_bound`, while an unknown selected value is `missing`. For a missing binding the response preserves `selected_repo_id`, returns a bounded sorted `available_bindings` list, and includes `suggested_repo_id` only when the selected value exactly matches the repository name or alias of one configured binding. Callers must retry explicitly with that stable id; the server never silently reroutes repository-scoped operations. `doctor` reports the same recovery fields at the top level, emits the mismatch as one root-cause diagnostic, and skips derivative cache, sync, and index probes. If the binding registry itself cannot be read, the tool returns the typed cache/schema failure instead of misreporting a normal missing binding.
+Repository binding diagnostics use the runtime context captured when the MCP
+server starts, not the current request directory. `repo_status {}` discovers
+bindings in the effective cache, without a provider call. It returns
+`nothing_bound` only if no bindings exist, otherwise `selection_required`,
+the first 100 sorted stable IDs in `available_bindings`, and the total
+`available_binding_count`. No binding is selected automatically, even if
+there is only one. Choose the intended stable ID and pass it as `repo_id`.
+Discovery is subject to the same capability policy as selected status.
+
+An unknown selected value remains `missing`. The response preserves
+`selected_repo_id`, returns bounded `available_bindings` hints, and includes
+`suggested_repo_id` only for an unambiguous exact name or alias match. Callers
+must retry explicitly; the server never silently reroutes repository-scoped
+operations. `doctor` reports the same missing-binding recovery fields and
+skips derivative cache, sync, and index probes. Registry failures remain
+typed errors, not an empty binding list. The runtime response continues to
+identify the effective cache path, path source and configuration reference.
 
 Issue read results make identity roles explicit. `get_source`, `list_sources`, `recent_changes`, and `resolve_id` return `stable_source_id` for cache links and `issue_number` for GitCode's repository-local write route; legacy `id` and `remote_alias` remain for compatibility. Issue-targeting MCP writes accept either `number` or `issue_id`. Use `number` only for the repository-local issue number. Use `issue_id` for a stable id such as `ISSUE-76` or a known cached alias such as `issue:76` or `gitcode_issue_id:...`. Resolution is cache-first. If both selectors are present they must identify the same issue, and a cached provider id accidentally supplied as `number` is rejected with an `invalid_query` hint before any remote write.
 

@@ -524,6 +524,20 @@ func (s *Service) RepositoryStatus(ctx context.Context, req RepositoryStatusRequ
 	}
 	repoID := strings.TrimSpace(req.RepoID)
 	if repoID == "" {
+		if req.DiscoverBindings {
+			repos, err := s.store.ListRepositories(ctx)
+			if err != nil {
+				return RepositoryStatus{}, normalizeError(err, "repository bindings", "")
+			}
+			bindings, _ := repositoryBindingHints("", repos, 0)
+			status := RepositoryStatus{BindingState: "nothing_bound", AvailableBindingCount: len(bindings)}
+			if len(bindings) > 0 {
+				status.BindingState = "selection_required"
+				const discoveryLimit = 100
+				status.AvailableBindings = bindings[:min(len(bindings), discoveryLimit)]
+			}
+			return status, nil
+		}
 		return RepositoryStatus{}, ErrInvalidQuery{Field: "repo", Message: "repo is required"}
 	}
 	repo, err := s.store.GetRepository(ctx, repoID)
