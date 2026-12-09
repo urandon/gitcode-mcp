@@ -116,7 +116,12 @@ func repoStatusText(result repoStatusResult) string {
 		parts = append(parts, "config_reference="+result.Runtime.ConfigReference)
 	}
 	if len(result.AvailableBindings) > 0 {
-		parts = append(parts, "available_bindings="+strings.Join(result.AvailableBindings, ","))
+		if result.AvailableBindingCount != nil {
+			quotedBindings, _ := json.Marshal(result.AvailableBindings)
+			parts = append(parts, "available_bindings="+string(quotedBindings))
+		} else {
+			parts = append(parts, "available_bindings="+strings.Join(result.AvailableBindings, ","))
+		}
 	}
 	if result.AvailableBindingCount != nil {
 		parts = append(parts, fmt.Sprintf("available_binding_count=%d", *result.AvailableBindingCount))

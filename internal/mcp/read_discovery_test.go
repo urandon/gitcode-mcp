@@ -52,9 +52,15 @@ func TestMCPRepoStatusDiscoversWithoutSelecting(t *testing.T) {
 			got.RepoID != "" || got.SelectedRepoID != "" || got.SuggestedRepoID != "" || got.Status != nil {
 			t.Fatalf("unexpected discovery: %+v", got)
 		}
-		if !strings.Contains(text, fmt.Sprintf("available_binding_count=%d", total)) ||
-			(len(want) > 0 && !strings.Contains(text, "available_bindings="+strings.Join(want, ","))) {
+		if !strings.Contains(text, fmt.Sprintf("available_binding_count=%d", total)) {
 			t.Fatalf("text is missing binding discovery: %q", text)
+		}
+		if len(want) > 0 {
+			_, tail, ok := strings.Cut(text, "available_bindings=")
+			var textIDs []string
+			if !ok || json.NewDecoder(strings.NewReader(tail)).Decode(&textIDs) != nil || !reflect.DeepEqual(textIDs, want) {
+				t.Fatalf("text bindings differ from structured bindings: %q", text)
+			}
 		}
 	}
 	add := func(id, owner string) {
@@ -65,12 +71,12 @@ func TestMCPRepoStatusDiscoversWithoutSelecting(t *testing.T) {
 		}
 	}
 	check(0, "nothing_bound", nil)
-	add("beta/tools", "beta")
-	check(1, "selection_required", []string{"beta/tools"})
+	add("beta/tools,alias", "beta")
+	check(1, "selection_required", []string{"beta/tools,alias"})
 	add("alpha/tools", "alpha")
-	check(2, "selection_required", []string{"alpha/tools", "beta/tools"})
+	check(2, "selection_required", []string{"alpha/tools", "beta/tools,alias"})
 	missing, _ := read(`{"repo_id":"tools"}`)
-	if missing.BindingState != "missing" || missing.SuggestedRepoID != "" || !reflect.DeepEqual(missing.AvailableBindings, []string{"alpha/tools", "beta/tools"}) {
+	if missing.BindingState != "missing" || missing.SuggestedRepoID != "" || !reflect.DeepEqual(missing.AvailableBindings, []string{"alpha/tools", "beta/tools,alias"}) {
 		t.Fatalf("ambiguous selector produced a suggestion: %+v", missing)
 	}
 	exact, _ := read(`{"repo_id":"alpha/tools"}`)
@@ -82,7 +88,7 @@ func TestMCPRepoStatusDiscoversWithoutSelecting(t *testing.T) {
 		owner := fmt.Sprintf("owner-%03d", i)
 		add(owner+"/tools", owner)
 	}
-	want = append(want, "alpha/tools", "beta/tools")
+	want = append(want, "alpha/tools", "beta/tools,alias")
 	for i := 0; i < 98; i++ {
 		want = append(want, fmt.Sprintf("owner-%03d/tools", i))
 	}
@@ -111,25 +117,42 @@ func TestMCPRepoDiscoveryFailsClosed(t *testing.T) {
 func TestMCPSearchTextIDChainsToGetSource(t *testing.T) {
 	store := populatedStore(t)
 	defer store.Close()
+	const wikiID = "WIKI-RUN\u00a0BOOK.MD"
+	const wikiBody = "portable smoke replay notes"
+	if err := store.UpsertSourceGraph(context.Background(), cache.SourceGraph{Source: cache.Source{
+		RepoID: "fixture-a", ID: wikiID, Kind: "wiki", Path: "wiki/Run\u00a0Book.md", Title: "Run book",
+		Body: wikiBody, ContentHash: "fixture-wiki",
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	h := NewRPCHandlerWithToolAccess(service.New(store), ToolAccessRead)
 	h.SetCapabilityPolicy(testInstancePolicy(t, "search_sources", "get_source"))
-	wire := readDiscoveryResult(t, h, "search_sources", `{"repo_id":"fixture-a","query":"parity","mode":"full_text","kind":"issue","limit":1}`)
-	var got service.SearchSourcesResult
-	decodeStructured(t, wire, &got)
-	if len(got.Results) != 1 || len(wire.Content) != 1 {
-		t.Fatalf("unexpected search response: %+v", got)
-	}
-	_, tail, ok := strings.Cut(wire.Content[0].Text, "stable_source_id=")
-	if !ok || len(strings.Fields(tail)) == 0 {
-		t.Fatal("text hit does not carry an actionable stable ID")
-	}
-	id := strings.Fields(tail)[0]
-	if id != "ISSUE-42" || id != got.Results[0].ID {
-		t.Fatalf("text id %q differs from structured hit %q", id, got.Results[0].ID)
-	}
-	var source service.SourceRecord
-	decodeStructured(t, readDiscoveryResult(t, h, "get_source", `{"repo_id":"fixture-a","id":`+strconvJSON(id)+`}`), &source)
-	if source.ID != id || !strings.Contains(source.Body, "parity issue body") {
-		t.Fatalf("search result did not resolve: %+v", source)
+	for _, tt := range []struct {
+		name, args, id, body string
+	}{
+		{"issue", `{"repo_id":"fixture-a","query":"parity","mode":"full_text","kind":"issue","limit":1}`, "ISSUE-42", "parity issue body"},
+		{"wiki with non-ASCII whitespace", `{"repo_id":"fixture-a","query":"portable","mode":"full_text","kind":"wiki","limit":1}`, wikiID, wikiBody},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := readDiscoveryResult(t, h, "search_sources", tt.args)
+			var got service.SearchSourcesResult
+			decodeStructured(t, wire, &got)
+			if len(got.Results) != 1 || len(wire.Content) != 1 {
+				t.Fatalf("unexpected search response: %+v", got)
+			}
+			_, tail, ok := strings.Cut(wire.Content[0].Text, "stable_source_id=")
+			var id string
+			if !ok || json.NewDecoder(strings.NewReader(tail)).Decode(&id) != nil {
+				t.Fatal("text hit does not carry an actionable stable ID")
+			}
+			if id != tt.id || id != got.Results[0].ID {
+				t.Fatalf("text id %q differs from structured hit %q", id, got.Results[0].ID)
+			}
+			var source service.SourceRecord
+			decodeStructured(t, readDiscoveryResult(t, h, "get_source", `{"repo_id":"fixture-a","id":`+strconvJSON(id)+`}`), &source)
+			if source.ID != id || !strings.Contains(source.Body, tt.body) {
+				t.Fatalf("search result did not resolve: %+v", source)
+			}
+		})
 	}
 }

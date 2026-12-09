@@ -58,9 +58,9 @@ contract and is not truncated by the source-list default.
 Search defaults to hybrid with visible fallback evidence; explicit `full_text`
 does not call an embedding provider. CLI JSON and MCP `structuredContent`
 contain the same service result, including provenance, citations and fallback.
-The MCP text hit includes `stable_source_id` (the structured hit's `id`).
-Pass that ID unchanged to `get_source` with the same `repo_id`; the displayed
-path is not a cache identity.
+The MCP text hit includes a JSON-quoted `stable_source_id` (the structured
+hit's `id`). Pass that string value unchanged to `get_source` with the same
+`repo_id`; the displayed path is not a cache identity.
 Error envelopes differ: CLI uses `failure_class` and an exit code, while MCP
 uses JSON-RPC `error.data.code`.
 

@@ -1308,7 +1308,8 @@ func (s *Server) callSearchSources(ctx context.Context, id *json.RawMessage, arg
 		text += fmt.Sprintf("fallback_reason: %s\n", results.FallbackReason)
 	}
 	for _, r := range results.Results {
-		text += fmt.Sprintf("%d %.6f stable_source_id=%s %s:%s\n", r.Rank, r.Match.FusionScore, r.ID, r.Path, r.Snippet)
+		quotedID, _ := json.Marshal(r.ID)
+		text += fmt.Sprintf("%d %.6f stable_source_id=%s %s:%s\n", r.Rank, r.Match.FusionScore, quotedID, r.Path, r.Snippet)
 	}
 
 	s.writeToolResult(id, toolCallResult{
