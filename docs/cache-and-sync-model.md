@@ -462,7 +462,9 @@ finished backfill does not imply all bodies were searched exhaustively or
 that a remote repository is complete. No body text is copied to the
 projection. Standard cache-first reads do not invoke the parser or repair
 the projection. The existing backlinks API still exposes its structural
-source summaries; this projection does not add a public query.
+source summaries. The separate [typed relationship query](mcp-setup.md#typed-incoming-relationships)
+uses the reverse indexes and reports projection coverage without initiating
+backfill.
 
 ## Cache Migration
 

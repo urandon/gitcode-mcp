@@ -44,6 +44,7 @@ type Store interface {
 	GetBacklinks(context.Context, string) ([]Source, error)
 	GetBacklinksScoped(context.Context, string, string) ([]Source, error)
 	ListBacklinkSummaries(context.Context, string, string, int, int) ([]Source, error)
+	ListIncomingRelationships(context.Context, RelationshipQuery) (RelationshipPage, error)
 	UpsertChunk(context.Context, Chunk) (Chunk, error)
 	GetChunks(context.Context, string) ([]Chunk, error)
 	GetChunksScoped(context.Context, string, string) ([]Chunk, error)

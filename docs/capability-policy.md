@@ -42,7 +42,7 @@ capabilities:
     deny: [merge_pr, config_management, service_lifecycle]
   profiles:
     research:
-      allow: [repo_status, list_sources, get_source, search_sources, source_backlinks, doctor]
+      allow: [repo_status, list_sources, get_source, search_sources, source_backlinks, source_relationships, doctor]
     commenter:
       allow: [repo_status, list_sources, get_source, search_sources, add_issue_comment, doctor]
       deny: [merge_pr]

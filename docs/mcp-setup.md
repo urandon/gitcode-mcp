@@ -122,6 +122,43 @@ the canonical target id and applied limit/offset. Aliases remain repo-scoped;
 an exhausted page is an empty array. This query never syncs GitCode. The
 embedded backlinks are only included in the explicit full detail view.
 
+### Typed incoming relationships
+
+Use `source_relationships` (MCP) or `relationships` (CLI) when you need
+typed edges rather than the legacy backlinks summary. Pass the exact cached
+target stable ID, not a provider ID, URL, or shorthand. For example:
+
+```json
+{"repo_id":"example/project","target_id":"ISSUE-42","edge_type":"mention","source_kind":"pr_comment"}
+```
+
+```sh
+gitcode-mcp relationships --repo example/project ISSUE-42 --edge-type mention --source-kind pr_comment
+```
+
+Filter with exact `edge_type`, `source_kind` and/or `origin`. The latter
+distinguishes `stored_link` (such as a parent or milestone) from
+`extracted_text` (a parsed body mention). An edge has one row per source,
+target, type and origin; a parent and mention from the same source remain
+two rows. `evidence.kind` identifies the basis, and extracted evidence
+also includes an opaque revision fingerprint. There is no verified provider
+relation ingestion in this cache; `provider_confirmed` currently returns
+no edges. Source provenance does not prove a provider relation.
+
+The page uses the usual default 20, limit 1–100, and `has_more` /
+`next_offset` on unchanged cached rows. Inspect `coverage.mentions`
+separately, even when `relationships` is empty: `backfill_state` distinguishes
+`schema_unavailable`, `not_started`, `in_progress`, `complete` and
+`not_applicable`; `target_locator` says whether the stable target has an
+unambiguous cached number. Backfill state describes durable historical
+traversal, not whether new writes already have mention entries. Completed
+traversal is subject to per-source limits and cannot establish remote or
+exhaustive text coverage. Never infer absence from an empty local page.
+
+This is a cache-only graph read, not lexical or hybrid ranking. It never
+loads source bodies, fetches GitCode, runs a migration, or advances backfill.
+No new graph viewer is introduced in Admin.
+
 ### Bounded cached detail and PR discussions
 
 CLI and MCP default to `view=bounded` for `get` / `get_source` and
@@ -440,6 +477,7 @@ Tools are available in both transport modes. Read-only mode lists the cache/read
 | `link_check` | Check cached source links for unresolved targets |
 | `cache_status` | Report cache storage, WAL, count, and index-warning status |
 | `source_backlinks` | List sources that link to the given id |
+| `source_relationships` | Page typed incoming relationships by stable target and report mention coverage |
 | `resolve_id` | Resolve a stable id or alias to its local record |
 | `sync_status` | Check sync status for a source or the whole cache |
 | `export_snapshot` | Export a deterministic snapshot |

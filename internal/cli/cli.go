@@ -48,6 +48,7 @@ var commands = []string{
 	"list",
 	"get",
 	"backlinks",
+	"relationships",
 	"get-snippet", "snippet", "snippets",
 	"list-chunks",
 	"recent",
@@ -111,6 +112,7 @@ type queryService interface {
 	ListSources(context.Context, service.ListSourcesRequest) (service.ListSourcesResult, error)
 	GetSource(context.Context, service.GetSourceRequest) (service.SourceRecord, error)
 	GetBacklinks(context.Context, service.GetBacklinksRequest) (service.BacklinksResult, error)
+	GetSourceRelationships(context.Context, service.SourceRelationshipsRequest) (service.SourceRelationshipsResult, error)
 	GetSnippet(context.Context, service.SnippetRequest) (service.SnippetResult, error)
 	ListChunks(context.Context, service.ChunkQuery) (service.ChunkQueryResult, error)
 	SearchChunks(context.Context, service.ChunkSearchQuery) (service.ChunkQueryResult, error)
@@ -217,6 +219,9 @@ type options struct {
 	limit                        int
 	limitSet                     bool
 	offset                       int
+	relationshipEdgeType         string
+	relationshipOrigin           string
+	relationshipSourceKind       string
 	readView                     string
 	bodyOffset                   int
 	detailBytes                  int
@@ -521,9 +526,15 @@ func executeWithFactoryAndDepsContext(ctx context.Context, args []string, stdout
 	if planErr != nil {
 		return writeCommandError(stderr, opts.format, plan, planErr)
 	}
-	svc, cleanup, err := serviceFromStartupPlan(context.Background(), plan, factory)
-	if err != nil && command == "repo" && firstPositional(rest) == "status" {
-		svc, cleanup, err = repoStatusReadOnlyFallback(context.Background(), plan, err)
+	var svc queryService
+	var cleanup func() error
+	if command == "relationships" && factory == nil {
+		svc, cleanup, err = readOnlyCacheQueryService(ctx, plan)
+	} else {
+		svc, cleanup, err = serviceFromStartupPlan(context.Background(), plan, factory)
+		if err != nil && command == "repo" && firstPositional(rest) == "status" {
+			svc, cleanup, err = repoStatusReadOnlyFallback(context.Background(), plan, err)
+		}
 	}
 	if err != nil {
 		return writeCommandError(stderr, opts.format, plan, err)
@@ -556,9 +567,17 @@ func repoStatusReadOnlyFallback(ctx context.Context, plan startupPlan, openErr e
 	if !errors.As(openErr, &schemaErr) || !schemaErr.Compat.Compatible {
 		return nil, nil, openErr
 	}
-	path, err := resolvedCachePath(plan.CachePath)
-	if err != nil {
-		return nil, nil, err
+	return readOnlyCacheQueryService(ctx, plan)
+}
+
+func readOnlyCacheQueryService(ctx context.Context, plan startupPlan) (queryService, func() error, error) {
+	path := plan.CachePath
+	if path == "" {
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		path = filepath.Join(dir, "gitcode-mcp", "cache.db")
 	}
 	store, err := cache.NewSQLiteReadOnlyStore(ctx, path)
 	if err != nil {
@@ -796,6 +815,10 @@ func parseOptions(command string, args []string) (options, []string, error) {
 	flags.IntVar(&opts.limit, "limit", 0, "result limit")
 	flags.IntVar(&opts.offset, "offset", 0, "result offset")
 	switch command {
+	case "relationships":
+		flags.StringVar(&opts.relationshipEdgeType, "edge-type", "", "exact incoming relationship type")
+		flags.StringVar(&opts.relationshipOrigin, "origin", "", "stored_link, extracted_text, or provider_confirmed")
+		flags.StringVar(&opts.relationshipSourceKind, "source-kind", "", "exact kind of referring source")
 	case "get":
 		flags.IntVar(&opts.bodyOffset, "body-offset", 0, "UTF-8 byte offset from next_body_offset")
 		fallthrough
@@ -984,7 +1007,7 @@ func parseOptions(command string, args []string) (options, []string, error) {
 	if (len(opts.filterLabels) > 0 || opts.labelsMatch != "" || opts.titleContains != "") && command != "list" && command != "search" && command != "search_sources" {
 		return opts, nil, service.ErrInvalidQuery{Field: "filters", Message: "metadata query filters are supported only by list/search"}
 	}
-	if command == "list" || command == "search" || command == "search_sources" || command == "backlinks" {
+	if command == "list" || command == "search" || command == "search_sources" || command == "backlinks" || command == "relationships" {
 		if opts.limitSet && opts.limit == 0 {
 			return opts, nil, service.ErrInvalidQuery{Field: "limit", Message: "limit must be between 1 and 100"}
 		}
@@ -2653,6 +2676,18 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 			return writeError(stderr, opts.format, err)
 		}
 		return render(stdout, opts.format, results, renderBacklinksText)
+	case "relationships":
+		if len(args) != 1 {
+			return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "target_id", Message: "one cached target stable ID is required"})
+		}
+		result, err := svc.GetSourceRelationships(ctx, service.SourceRelationshipsRequest{
+			RepoID: opts.repo, TargetID: args[0], EdgeType: opts.relationshipEdgeType,
+			Origin: opts.relationshipOrigin, SourceKind: opts.relationshipSourceKind, Limit: opts.limit, Offset: opts.offset,
+		})
+		if err != nil {
+			return writeError(stderr, opts.format, err)
+		}
+		return render(stdout, opts.format, result, func(w io.Writer, v service.SourceRelationshipsResult) { fmt.Fprint(w, v.Text()) })
 	case "get-snippet", "snippet", "snippets":
 		id, _ := firstArg(args)
 		if opts.chunkID != "" {
@@ -5777,6 +5812,16 @@ func printCommandHelp(command string, w io.Writer) {
 		fmt.Fprintln(w, "  --repo REPO       repository id")
 		fmt.Fprintln(w, "  --limit N         maximum results (default 20, range 1..100)")
 		fmt.Fprintln(w, "  --offset N        result offset")
+		fmt.Fprintln(w, "  --cache-path PATH cache database path")
+		fmt.Fprintln(w, "  --format FORMAT   output format (text, json)")
+	case "relationships":
+		fmt.Fprintln(w, "Usage: gitcode-mcp relationships --repo REPO TARGET_ID [--edge-type T] [--origin O] [--source-kind K] [--limit N] [--offset N]")
+		fmt.Fprintln(w, "Page typed incoming relationships to an exact cached stable ID; no live fetch or backfill.")
+		fmt.Fprintln(w, "  --edge-type T     exact relationship type, e.g. parent or mention")
+		fmt.Fprintln(w, "  --origin O        stored_link, extracted_text, or provider_confirmed")
+		fmt.Fprintln(w, "  --source-kind K   exact kind of the referring source, e.g. pr_comment")
+		fmt.Fprintln(w, "  --limit N         maximum relationships (default 20, range 1..100)")
+		fmt.Fprintln(w, "  --offset N        resume with next_offset on unchanged cached rows")
 		fmt.Fprintln(w, "  --cache-path PATH cache database path")
 		fmt.Fprintln(w, "  --format FORMAT   output format (text, json)")
 	case "get-snippet", "snippet", "snippets":
