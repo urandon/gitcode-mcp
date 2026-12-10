@@ -233,6 +233,17 @@ func (s *SQLiteStore) GetSourceScoped(ctx context.Context, repoID, id string) (S
 	return source, nil
 }
 
+// GetSourceBodyWindow uses a byte range (SQLite TEXT substr counts code points
+// and stops at NUL). The caller handles UTF-8 boundaries and budget lookahead.
+func (s *SQLiteStore) GetSourceBodyWindow(ctx context.Context, repoID, id string, offset, limit int) (Source, error) {
+	source, err := s.scanSource(ctx, `SELECT repo_id, id, kind, path, title, coalesce(substr(CAST(body AS BLOB), ?, ?), X''), status, labels, content_hash, provenance, created_at, updated_at FROM sources WHERE repo_id = ? AND id = ?`, int64(offset)+1, limit, repoID, id)
+	if err != nil {
+		return Source{}, err
+	}
+	source.Aliases, err = s.GetIdentityMapScoped(ctx, repoID, id)
+	return source, err
+}
+
 func (s *SQLiteStore) ListSources(ctx context.Context, filter SourceFilter) ([]Source, error) {
 	query := `SELECT repo_id, id, kind, path, title, body, status, labels, content_hash, provenance, created_at, updated_at FROM sources WHERE (? = '' OR repo_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR status = ?) AND (? = '' OR provenance = ?)`
 	args := []any{filter.RepoID, filter.RepoID, filter.Kind, filter.Kind, filter.Status, filter.Status, filter.Provenance, filter.Provenance}

@@ -18,6 +18,7 @@ type Store interface {
 	UpsertSource(context.Context, Source) error
 	GetSource(context.Context, string) (Source, error)
 	GetSourceScoped(context.Context, string, string) (Source, error)
+	GetSourceBodyWindow(context.Context, string, string, int, int) (Source, error)
 	ListSources(context.Context, SourceFilter) ([]Source, error)
 	SearchSources(context.Context, SearchQuery) ([]SearchResult, error)
 	ReconcileChildSources(context.Context, string, string, string, []string) error

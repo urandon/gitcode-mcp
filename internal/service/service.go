@@ -1193,6 +1193,13 @@ func (s *Service) GetSource(ctx context.Context, req GetSourceRequest) (SourceRe
 	if err != nil {
 		return SourceRecord{}, err
 	}
+	budget, err := detailBudget(req.View, req.MaxBytes, req.BodyOffset != 0)
+	if err != nil {
+		return SourceRecord{}, err
+	}
+	if budget > 0 {
+		return s.getBoundedSource(ctx, repoID, req, budget)
+	}
 	id, err := s.resolveScopedStableID(ctx, repoID, req.ID, req.AliasType, req.AliasID)
 	if err != nil {
 		return SourceRecord{}, err
@@ -3488,6 +3495,16 @@ func (s *Service) ListPRDiscussions(ctx context.Context, req PRDiscussionRequest
 	if req.Number <= 0 {
 		return PRDiscussionsResult{}, ErrInvalidQuery{Field: "number", Message: "positive pull request number is required"}
 	}
+	budget, err := detailBudget(req.View, req.MaxBytes, req.Limit != 0 || req.Offset != 0)
+	if err != nil {
+		return PRDiscussionsResult{}, err
+	}
+	if budget > 0 {
+		req.Limit, err = SourceQueryPage(req.Limit, req.Offset)
+		if err != nil {
+			return PRDiscussionsResult{}, err
+		}
+	}
 	repoID, err := s.requireRepo(ctx, req.RepoID, "list-pr-discussions")
 	if err != nil {
 		return PRDiscussionsResult{}, err
@@ -3511,9 +3528,9 @@ func (s *Service) ListPRDiscussions(ctx context.Context, req PRDiscussionRequest
 	result := PRDiscussionsResult{RepoID: repoID, Number: req.Number, UnresolvedOnly: req.UnresolvedOnly, Discussions: []PRDiscussion{}, GeneratedAt: s.now().UTC()}
 	groups := map[string]int{}
 	for _, meta := range metadata {
-		source, err := s.store.GetSourceScoped(ctx, repoID, meta.SourceID)
+		source, err := s.prDiscussionSource(ctx, repoID, meta, budget > 0)
 		if err != nil {
-			return PRDiscussionsResult{}, normalizeError(err, meta.SourceID, repoID)
+			return PRDiscussionsResult{}, err
 		}
 		comment := prReviewCommentFromCache(meta, source)
 		comment.Positions = positionsByComment[meta.CommentID]
@@ -3593,6 +3610,9 @@ func (s *Service) ListPRDiscussions(ctx context.Context, req PRDiscussionRequest
 			}
 		}
 		result.Discussions = filtered
+	}
+	if budget > 0 {
+		return pagePRDiscussions(result, req.Offset, req.Limit, budget)
 	}
 	return result, nil
 }

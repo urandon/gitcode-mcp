@@ -6706,6 +6706,15 @@ func (f *brokenStore) GetSourceScoped(_ context.Context, repoID, id string) (cac
 	}
 	return cache.Source{}, cache.ErrNotFound
 }
+func (f *brokenStore) GetSourceBodyWindow(ctx context.Context, repoID, id string, offset, limit int) (cache.Source, error) {
+	source, err := f.GetSourceScoped(ctx, repoID, id)
+	if err != nil {
+		return cache.Source{}, err
+	}
+	start := min(offset, len(source.Body))
+	source.Body = source.Body[start:min(start+limit, len(source.Body))]
+	return source, nil
+}
 func (f *brokenStore) ListSources(context.Context, cache.SourceFilter) ([]cache.Source, error) {
 	out := make([]cache.Source, 0, len(f.sources))
 	for _, source := range f.sources {

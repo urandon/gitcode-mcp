@@ -120,8 +120,44 @@ explicit 1..100 and nonnegative overflow-safe offset policy. They return the
 actual requested page of incoming sources, ordered by stable source id, with
 the canonical target id and applied limit/offset. Aliases remain repo-scoped;
 an exhausted page is an empty array. This query never syncs GitCode. The
-embedded backlinks field in `get_source` retains its separate complete-record
-contract and is not truncated by the standalone query default.
+embedded backlinks are only included in the explicit full detail view.
+
+### Bounded cached detail and PR discussions
+
+CLI and MCP default to `view=bounded` for `get` / `get_source` and
+`pr-discussions` / `list_pr_discussions`. These reads never fetch from GitCode
+or an embedding provider. The byte budget measures the compact JSON result
+(not CLI indentation, MCP text, or the protocol envelope): 16384 bytes by
+default, configurable from 1024 through 65536 via `max_bytes` / `--max-bytes`.
+If source or thread metadata cannot fit with a unit of progress, the call
+returns an explicit error. Raise the budget or deliberately use the legacy view.
+
+- **Read a body:** `get_source` with `repo_id` and `id` returns the cached
+  record with a UTF-8 body slice; it does not hydrate embedded links or
+  backlinks. Use `source_backlinks` to page incoming metadata. When
+  `body_page.has_more` is true, call again with the same ID and
+  `body_offset: <body_page.next_body_offset>` (`--body-offset` in CLI).
+  Concatenate the structured `body` values directly. Offsets count bytes in
+  the cached body, not code points or bytes in the escaped JSON.
+- **Read PR discussion metadata:** pass `repo_id` and the PR `number`;
+  `limit` counts comments across grouped threads (default 20, range 1–100).
+  With the same `unresolved_only` filter, pass the returned `next_offset` as
+  `offset` when `has_more` is true. Thread fragments preserve ID, resolution
+  and reply target; `partial` means the page did not return the entire cached
+  thread. `comment_offset` and `cached_comment_count` are within the thread.
+  `root_comment_id` is available on later fragments when the cached group
+  has one parentless comment; it is not guessed for ambiguous groups.
+  `bodies_omitted` means read each needed comment with `get_source` using its
+  `source_id`, not its provider `id`.
+
+Both continuations are for an unchanged cache, not snapshot cursors or proof
+of live completeness. Discussion grouping reads metadata for the selected PR
+to preserve thread-level state, but it does not load source bodies. To migrate
+an existing caller that parses embedded outgoing or incoming links or all
+discussion replies in one call, explicitly use `view: "full"`
+(`--view full` in CLI) while moving to the paged path. The full view preserves
+the old shape and is not byte- or item-limited. Admin does not expose a
+grouped discussion/detail reader; no Admin endpoint changes here.
 
 ## Stdio mode
 
@@ -389,7 +425,8 @@ Tools are available in both transport modes. Read-only mode lists the cache/read
 | `service_metrics` | Fixed-catalog sampled metrics and up to 60 minute buckets; unavailable values stay null |
 | `service_events` | Bounded retained events with finite outcome/failure filters, opaque joins, and whole-query cursor fencing |
 | `search_sources` | Hybrid source search by default; lexical results always participate, semantic chunks are grouped into source citations, and `mode=full_text` disables the embedding branch |
-| `get_source` | Get a cached source record by stable id |
+| `get_source` | Get a bounded cached source body by stable id; continue using the returned byte offset |
+| `list_pr_discussions` | Page cached PR review metadata and reply targets; request bodies separately |
 | `list_sources` | List cached sources with kind/status/limit/offset |
 | `list_chunks` | List cached index chunks |
 | `search_chunks` | Search cached index chunks by full-text/token query; not fuzzy or semantic |

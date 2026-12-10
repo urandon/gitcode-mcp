@@ -133,6 +133,12 @@ Then list cached review discussions:
 gitcode-mcp pr-discussions --repo YOUR_REPO --number 7 --unresolved-only --format json
 ```
 
+This returns one bounded page of cached comment metadata. Follow `next_offset`
+with `--offset` while `has_more` is true before claiming there are no more
+cached findings. Read a selected comment body with `gitcode-mcp get --repo
+YOUR_REPO SOURCE_ID`, using the comment's `source_id`. See [bounded reads and
+legacy full mode](mcp-setup.md#bounded-cached-detail-and-pr-discussions).
+
 Create a new inline review discussion through the audited write lifecycle:
 
 ```sh
@@ -151,7 +157,10 @@ The parent pull request must already be present in the selected cache. This is a
 gitcode-mcp sync --repo YOUR_REPO --pulls --input pr:7
 ```
 
-Reply to that inline discussion using the stable ids returned by `pr-discussions`:
+Reply to that inline discussion using `reply_discussion_id` and the cached
+`root_comment_id` returned by `pr-discussions`. If no unique root is available,
+inspect the thread or refresh it rather than treating the first note on a
+partial page as its root:
 
 ```sh
 gitcode-mcp reply-pr-review-comment \
