@@ -340,7 +340,7 @@ func TestRPCRepositoryDocsRepoOnlyResolutionStaysInsideSelectedCache(t *testing.
 		RegistrationID: differentRepo.RegistrationID, SourceRegistrationID: differentRepo.RepositoryDocs.SourceRegistrationID,
 		SourceRegistrationGeneration: differentRepo.RepositoryDocs.SourceRegistrationGeneration,
 	}
-	for _, method := range []string{"RepositoryDocs.Policy", "RepositoryDocs.Status", "RepositoryDocs.Search"} {
+	for _, method := range []string{"RepositoryDocs.BoundPolicy", "RepositoryDocs.BoundStatus", "RepositoryDocs.BoundSearch"} {
 		t.Run(method, func(t *testing.T) {
 			request := RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: selector, RepoID: "fixture-app", CachePath: firstCache, Query: "different-cache-only-token", Mode: "fulltext"}
 			call := func() (any, error) {

@@ -41,12 +41,17 @@ func TestDaemonReadWireRejectsUncorrelatedAuthority(t *testing.T) {
 		{"explicit-null-error", `{"jsonrpc":"2.0","id":1,"result":{},"error":null}`, "service_invalid_response"},
 		{"authority", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"synthetic-private","diagnostic_code":"repository_docs_registration_not_found"}}`, "repository_docs_registration_not_found"},
 		{"legacy-policy", `{"jsonrpc":"2.0","error":{"code":-32000,"message":"synthetic-private","diagnostic_code":"capability_policy_denied"}}`, "capability_policy_denied"},
+		{"bound-legacy-unmapped", `{"jsonrpc":"2.0","error":{"code":-32000,"diagnostic_code":"capability_policy_unmapped"}}`, "repository_docs_protocol_upgrade_required"},
+		{"bound-current-policy-denial", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"diagnostic_code":"capability_policy_denied"}}`, "capability_policy_denied"},
 		{"correlated-success", `{"jsonrpc":"2.0","id":1,"result":{"repo_id":"example/repo"}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			methods := []string{"RepositoryDocs.Sources"}
 			if tc.name == "legacy-policy" {
 				methods = append(methods, "LocalProjects.Status")
+			}
+			if strings.HasPrefix(tc.name, "bound-") {
+				methods = []string{"RepositoryDocs.BoundSearch"}
 			}
 			for _, method := range methods {
 				f, err := os.CreateTemp(".", "read-peer-")

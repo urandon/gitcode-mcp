@@ -209,6 +209,7 @@ var ipcRequirements = map[string][]string{
 	"Jobs.List": {"service_jobs"}, "Jobs.Get": {"service_job_status"}, "Jobs.Cancel": {"service_job_cancel"},
 	"RepositoryDocs.RegisterSource": {"repository_docs_registration"}, "RepositoryDocs.RebindSource": {"repository_docs_registration"}, "RepositoryDocs.Sources": {"repository_docs_sources"},
 	"RepositoryDocs.Policy": {"repository_docs_policy"}, "RepositoryDocs.Plan": {"repository_docs_plan"}, "RepositoryDocs.Status": {"repository_docs_status"}, "RepositoryDocs.Search": {"repository_docs_search"},
+	"RepositoryDocs.BoundPolicy": {"repository_docs_policy"}, "RepositoryDocs.BoundStatus": {"repository_docs_status"}, "RepositoryDocs.BoundSearch": {"repository_docs_search"},
 	"Maintenance.Enroll": {"enable_cache_maintenance"}, "Maintenance.Capabilities": {"maintenance_plan"}, "Maintenance.List": {"maintenance_status"},
 	"Maintenance.Reconcile": {"service_lifecycle"}, "Maintenance.ReconcileRegistration": {"enable_cache_maintenance"}, "Maintenance.ResolveConfig": {"maintenance_plan"}, "Maintenance.Disable": {"enable_cache_maintenance"},
 	"Observability.Capabilities": {"capability_policy_status"}, "Observability.Summary": {"service_observability"}, "Observability.Metrics": {"service_metrics"}, "Observability.Events": {"service_events"},

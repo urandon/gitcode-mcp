@@ -26,6 +26,8 @@ func daemonReadOperation(method string) (string, bool) {
 	switch method {
 	case "RepositoryDocs.Sources", "RepositoryDocs.Policy", "RepositoryDocs.Plan", "RepositoryDocs.Status", "RepositoryDocs.Search":
 		return "repository_docs_" + strings.ToLower(strings.TrimPrefix(method, "RepositoryDocs.")), false
+	case "RepositoryDocs.BoundPolicy", "RepositoryDocs.BoundStatus", "RepositoryDocs.BoundSearch":
+		return "repository_docs_" + strings.ToLower(strings.TrimPrefix(method, "RepositoryDocs.Bound")), false
 	case "LocalProjects.Status", "LocalProjects.List", "LocalProjects.Get", "LocalProjects.History", "LocalProjects.Search":
 		return "local_project_" + strings.ToLower(strings.TrimPrefix(method, "LocalProjects.")), true
 	default:
@@ -58,6 +60,15 @@ func daemonReadPolicyError(code string) bool {
 	default:
 		return false
 	}
+}
+
+func repositoryDocsDaemonReplyError(method string, response *RPCError) error {
+	if strings.HasPrefix(method, "RepositoryDocs.Bound") &&
+		(response.DiagnosticCode == "capability_policy_unmapped" ||
+			response.DiagnosticCode == "" && response.Message == "unknown method: "+method) {
+		return RPCDomainError{Code: "repository_docs_protocol_upgrade_required", Message: "daemon does not support this bound documentation read"}
+	}
+	return RPCDomainError{Code: response.DiagnosticCode, Message: "daemon read rejected"}
 }
 
 func daemonReadRPCCancelled(err error) string {
@@ -134,6 +145,8 @@ func DescribeDaemonRead(method string, err error) (DaemonReadDiagnostic, bool) {
 		d.Code, d.Message, d.Remediation = code, "The selected daemon is stopping.", "Wait for the operator-managed service to become ready before retrying this read."
 	case code == "service_invalid_response":
 		d.Code, d.Message, d.Remediation = code, "The local daemon did not return a valid response to this read.", "Ask the operator to verify the configured endpoint and daemon version before retrying."
+	case code == "repository_docs_protocol_upgrade_required":
+		d.Code, d.Message, d.Remediation = code, "The running daemon does not support this selected-cache documentation read.", "Check gitcode-mcp service status. Ask the operator to update or restart the configured daemon with a compatible binary and policy, then retry the read."
 	case local:
 		describeLocalProjectRead(&d, code)
 	default:

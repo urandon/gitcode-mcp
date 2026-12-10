@@ -397,17 +397,26 @@ func (s RPCServer) dispatch(ctx context.Context, method string, params json.RawM
 			return nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_repo_conflict"}
 		}
 		return s.Maintenance.RebindRepositoryDocsSource(ctx, req)
-	case "RepositoryDocs.Policy", "RepositoryDocs.Plan", "RepositoryDocs.Status", "RepositoryDocs.Search":
+	case "RepositoryDocs.Policy", "RepositoryDocs.Plan", "RepositoryDocs.Status", "RepositoryDocs.Search",
+		"RepositoryDocs.BoundPolicy", "RepositoryDocs.BoundStatus", "RepositoryDocs.BoundSearch":
 		var req RepositoryDocsQueryRequest
 		if err := json.Unmarshal(params, &req); err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(method, "RepositoryDocs.Bound") {
+			if strings.TrimSpace(req.CachePath) == "" || strings.TrimSpace(req.RepoID) == "" {
+				return nil, RPCDomainError{Code: "invalid_arguments", Message: "bound documentation read requires a repository and selected cache"}
+			}
+			if strings.TrimSpace(req.RegistrationID) == "" {
+				return nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_selector_required"}
+			}
+		}
 		switch method {
-		case "RepositoryDocs.Policy":
+		case "RepositoryDocs.Policy", "RepositoryDocs.BoundPolicy":
 			return s.repositoryDocsPolicy(ctx, req)
 		case "RepositoryDocs.Plan":
 			return s.repositoryDocsPlan(ctx, req)
-		case "RepositoryDocs.Status":
+		case "RepositoryDocs.Status", "RepositoryDocs.BoundStatus":
 			return s.repositoryDocsStatus(ctx, req)
 		default:
 			return s.repositoryDocsSearch(ctx, req)
@@ -659,7 +668,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 			return RPCDomainError{Code: "service_invalid_response", Message: "invalid daemon read response"}
 		}
 		if response.Error != nil {
-			return RPCDomainError{Code: response.Error.DiagnosticCode, Message: "daemon read rejected"}
+			return repositoryDocsDaemonReplyError(method, response.Error)
 		}
 		if result == nil {
 			return nil
@@ -719,6 +728,9 @@ func (c *RPCClient) callMemory(ctx context.Context, address, method string, para
 	}
 	resp := server.handleRequest(ctx, req)
 	if resp.Error != nil {
+		if op, _ := daemonReadOperation(method); op != "" {
+			return repositoryDocsDaemonReplyError(method, resp.Error)
+		}
 		if resp.Error.DiagnosticCode != "" {
 			return RPCDomainError{Message: resp.Error.Message, Code: resp.Error.DiagnosticCode}
 		}

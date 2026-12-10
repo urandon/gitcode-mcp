@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gitcode-mcp/internal/cache"
 	"gitcode-mcp/internal/config"
+	"gitcode-mcp/internal/servicectl"
 )
 
 type readRecoveryWire struct {
@@ -50,6 +53,54 @@ func TestRepositoryDocsMCPReadsDoNotBootstrapCache(t *testing.T) {
 	}
 	if _, err := os.Stat(missingCache); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("documentation reads created the missing cache")
+	}
+}
+
+func TestRepositoryDocsMCPExplicitAuthorityFailsClosedOnOlderDaemon(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("cannot start legacy IPC fixture")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			var request servicectl.RPCRequest
+			if json.NewDecoder(conn).Decode(&request) == nil {
+				reply := servicectl.RPCResponse{JSONRPC: "2.0", ID: request.ID}
+				if strings.HasPrefix(request.Method, "RepositoryDocs.Bound") {
+					reply.Error = &servicectl.RPCError{Code: -32000, Message: "unknown method: " + request.Method}
+				} else {
+					// Legacy methods would return a valid result for the alias
+					// in the wrong cache. Never fall back to such a method.
+					reply.Result = map[string]string{"repo_id": "example/wrong-repo"}
+				}
+				_ = json.NewEncoder(conn).Encode(reply)
+			}
+			_ = conn.Close()
+		}
+	}()
+	defer func() {
+		_ = listener.Close()
+		<-done
+	}()
+	src := newTestSource(t)
+	src.env["GITCODE_MCP_SERVICE_NETWORK"] = "tcp"
+	src.env["GITCODE_MCP_SERVICE_ADDRESS"] = listener.Addr().String()
+	for _, tool := range []string{"repository_docs_search", "repository_docs_status", "repository_docs_policy"} {
+		resp := callReadRecoveryMCP(t, src, tool, map[string]any{
+			"repo_id": "fixture-app", "registration_id": "reg-1", "source_registration_id": "source-1",
+			"source_registration_generation": 1, "query": "fixture",
+		}, "--cache-path", filepath.Join(t.TempDir(), "cache.db"))
+		if resp.Error.Data.Code != "repository_docs_protocol_upgrade_required" || resp.Error.Data.Operation != tool ||
+			!strings.Contains(resp.Error.Message, "restart") || strings.Contains(resp.Error.Message, "service start") {
+			t.Fatalf("older daemon did not return a typed version handoff for %s", tool)
+		}
 	}
 }
 

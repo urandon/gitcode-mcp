@@ -184,8 +184,10 @@ is registered, call `repository_docs_sources` with the same `repo_id`; its
 selected-cache-scoped result returns only the opaque registration, source, and
 generation selectors needed for an exact retry. For policy, status, and search,
 an explicit selector must match the canonical repository bound in that selected
-cache; another cache's alias does not override the binding. Supplying only part of that
-three-field selector is rejected, and a stale generation fails closed with an
+cache; another cache's alias does not override the binding. If the running
+daemon is too old for this check, update or restart it with a compatible binary
+before retrying. Supplying only part of the three-field selector is rejected,
+and a stale generation fails closed with an
 actionable typed diagnostic. The selected cache path, cache identity, and
 private Git authority remain on the local IPC boundary. Generic service-job
 list/status, attach, and cancel tools expose bounded public job lifecycle state.

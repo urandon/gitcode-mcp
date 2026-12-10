@@ -2222,10 +2222,19 @@ func (s *Server) repositoryDocsDaemonQuery(ctx context.Context, method string, a
 	if err != nil {
 		return err
 	}
+	cachePath := s.runtimeContext.EffectiveCachePath
+	if cachePath != "" && strings.TrimSpace(a.RegistrationID) != "" {
+		switch method {
+		case "RepositoryDocs.Policy", "RepositoryDocs.Status", "RepositoryDocs.Search":
+			// Old daemons interpret a raw alias using the selected source's
+			// cache. A distinct read method fails closed before Git inspection.
+			method = "RepositoryDocs.Bound" + strings.TrimPrefix(method, "RepositoryDocs.")
+		}
+	}
 	return client.Call(ctx, method, servicectl.RepositoryDocsQueryRequest{
 		RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: a.RegistrationID,
 			SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration},
-		RepoID: a.RepoID, CachePath: s.runtimeContext.EffectiveCachePath, Revision: a.Revision,
+		RepoID: a.RepoID, CachePath: cachePath, Revision: a.Revision,
 		IncludeWorktree: a.IncludeWorktree, Query: a.Query, Mode: a.Mode, Limit: a.Limit,
 	}, result)
 }
