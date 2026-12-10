@@ -35,7 +35,7 @@ func TestMentionParserUsesOnlyConservativeBareReferences(t *testing.T) {
 }
 
 func TestMentionParserLimitsDoNotEmitCutTokens(t *testing.T) {
-	body := "#77\n" + strings.Repeat("x", mentionBodyLimit-7) + " #123444"
+	body := "#77\n\n" + strings.Repeat("x", mentionBodyLimit-7) + " #123444"
 	got, reason := extractMentions(body, int64(len(body)))
 	if reason != "body_bytes" || !reflect.DeepEqual(got, []mentionLocator{{"issue", 77}}) {
 		t.Fatalf("body cap: %v %q", got, reason)
@@ -47,6 +47,34 @@ func TestMentionParserLimitsDoNotEmitCutTokens(t *testing.T) {
 	got, reason = extractMentions(many.String(), int64(many.Len()))
 	if reason != "distinct_targets" || len(got) != mentionEdgeLimit || got[len(got)-1].number != mentionEdgeLimit {
 		t.Fatalf("edge cap: %d %q", len(got), reason)
+	}
+}
+
+func TestMentionMarkdownContainersAndMultilineLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+	}{
+		{"quote-fence-ends-with-quote", "> ~~~\n> #31\n\n~~~\n#32\n~~~\n\nBare #33"},
+		{"nested-list-fence", "- - ~~~\n    #31\n    ~~~\n\nBare #33"},
+		{"tab-list-fence", "-\t~~~\n\t#31\n\t~~~\n\nBare #33"},
+		{"multiline-link-destination", "[label](\n#31\n)\n\nBare #33"},
+		{"multiline-link-label", "[label\n#31 hidden](https://example.invalid)\n\nBare #33"},
+		{"indented-code", "    #31\n\nBare #33"},
+		{"multiline-html-comment", "before <!-- comment\n#31\n--> and bare #33"},
+		{"inline-html-code", "before <code>#31</code> and bare #33"},
+		{"source-offset-boundaries", "owner/repo**#31** https://example.invalid/(#32) and bare #33"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, reason := extractMentions(tt.body, int64(len(tt.body)))
+			if reason != "" || !reflect.DeepEqual(got, []mentionLocator{{"issue", 33}}) {
+				t.Fatalf("mentions=%+v reason=%q", got, reason)
+			}
+		})
+	}
+	openLink := "Bare #33\n\n[label\n#31 hidden\n" + strings.Repeat("x", mentionBodyLimit) + "](https://example.invalid)"
+	if got, reason := extractMentions(openLink, int64(len(openLink))); reason != "body_bytes" || !reflect.DeepEqual(got, []mentionLocator{{"issue", 33}}) {
+		t.Fatalf("clipped Markdown link: mentions=%+v reason=%q", got, reason)
 	}
 }
 
@@ -201,7 +229,7 @@ func TestMentionMigrationAndBackfillResumeAfterRollback(t *testing.T) {
 		id := fmt.Sprintf("ISSUE-%03d", i)
 		body := fmt.Sprintf("#%d", i)
 		if i == 3 {
-			body = "#3\n" + strings.Repeat("x", mentionBodyLimit)
+			body = "#3\n\n" + strings.Repeat("x", mentionBodyLimit)
 		}
 		if err := execTx(ctx, tx, `INSERT INTO sources(repo_id,id,kind,path,title,body,status,labels,content_hash,created_at,updated_at)
 			VALUES (?,?,'issue',?,'',?,'open','[]','','','')`, repo, id, id+".md", body); err != nil {

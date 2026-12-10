@@ -429,10 +429,10 @@ The cache derives references from issue and pull request descriptions and
 their comments. Bare `#42` is an issue locator and `!42` is a pull request
 locator in the same bound repository. Positive decimal forms are normalized
 and repeated occurrences in one source produce one relation. Escaped
-markers, fenced and inline code, bracketed Markdown and link destinations,
-URI fragments, and repository-qualified references are not treated as local
-mentions. This is a conservative recognizer, not a general Markdown link
-resolver: an unclosed code span suppresses the rest of its paragraph.
+markers, fenced, indented and inline code, Markdown links and images,
+bracketed text, URI fragments and repository-qualified references are not
+treated as local mentions. CommonMark structure is parsed before recognizing
+bare tokens, whose boundaries are checked on the original source bytes.
 
 The cache writes this projection in the same transaction as the source
 revision. Deleting a source removes its outgoing mentions; editing it
@@ -455,7 +455,8 @@ live coverage. The operation has no network/provider effects and is not an
 MCP or browser mutation. Newly written sources project immediately without
 waiting for backfill.
 
-Each source is capped at 256 KiB (whole lines only when truncating) and 512
+Each source is capped at 256 KiB (ending at a blank line when truncating to
+avoid interpreting incomplete Markdown links as text) and 512
 distinct target locators. A cap is explicit in the source projection;
 finished backfill does not imply all bodies were searched exhaustively or
 that a remote repository is complete. No body text is copied to the

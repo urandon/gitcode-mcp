@@ -5,12 +5,20 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 const (
 	mentionBodyLimit = 256 << 10
 	mentionEdgeLimit = 512
 )
+
+// CommonMark resolves container termination, fence rules and multiline links
+// before bare tracker tokens are considered. No renderer is used.
+var mentionMarkdown = goldmark.New().Parser()
 
 type mentionLocator struct {
 	kind   string
@@ -26,192 +34,174 @@ func mentionSource(kind string) bool {
 	}
 }
 
-// extractMentions recognizes conservative bare tracker references, not all
-// Markdown or GitCode link syntax. Keep each scan linear in a bounded window.
 func extractMentions(body string, bodyBytes int64) ([]mentionLocator, string) {
 	limit := ""
 	if bodyBytes > mentionBodyLimit {
 		limit = "body_bytes"
 		body = body[:min(len(body), mentionBodyLimit)]
-		// Do not search a partial final line or produce a cut-off locator.
-		body = body[:strings.LastIndexByte(body, '\n')+1]
+		// Truncating inside a paragraph could turn a multiline link into
+		// apparent bare text. Parse only through a completed blank line.
+		body = mentionParagraphPrefix(body)
 	}
-	var result []mentionLocator
+	if !strings.ContainsAny(body, "#!") {
+		return nil, limit
+	}
+	doc := mentionMarkdown.Parse(text.NewReader([]byte(body)))
 	seen := map[mentionLocator]struct{}{}
-	var fence byte
-	var fenceSize, inlineSize int
-	for body != "" {
-		var line string
-		line, body, _ = strings.Cut(body, "\n")
-		line = strings.TrimSuffix(line, "\r")
-		mark, n, tail := mentionFence(line)
-		if fence != 0 {
-			if mark == fence && n >= fenceSize && strings.TrimSpace(tail) == "" {
-				fence, fenceSize = 0, 0
+	var result []mentionLocator
+	brackets := 0
+	rawCode := ""
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := n.(type) {
+		case *ast.Link, *ast.Image, *ast.AutoLink, *ast.CodeSpan, *ast.CodeBlock, *ast.FencedCodeBlock, *ast.HTMLBlock:
+			return ast.WalkSkipChildren, nil
+		case *ast.Paragraph, *ast.Heading, *ast.TextBlock:
+			brackets, rawCode = 0, ""
+		case *ast.RawHTML:
+			if v.Segments.Len() > 0 {
+				first, last := v.Segments.At(0), v.Segments.At(v.Segments.Len()-1)
+				rawCode = mentionHTMLCode(rawCode, body[first.Start:last.Stop])
 			}
-			continue
-		}
-		if n >= 3 && (mark != '`' || !strings.ContainsRune(tail, '`')) {
-			fence, fenceSize, inlineSize = mark, n, 0
-			continue
-		}
-		if strings.TrimSpace(line) == "" {
-			inlineSize = 0
-			continue
-		}
-		var brackets, destination int
-		lastAngle := strings.LastIndexByte(line, '>')
-		for i := 0; i < len(line); {
-			b := line[i]
-			if b == '`' && brackets == 0 && destination == 0 {
-				j := i + mentionRun(line[i:], b)
-				if inlineSize == 0 {
-					inlineSize = j - i
-				} else if inlineSize == j-i {
-					inlineSize = 0
+		case *ast.Text:
+			if rawCode != "" || v.IsRaw() {
+				return ast.WalkContinue, nil
+			}
+			more := scanMentionText(body, v.Segment.Start, v.Segment.Stop, &brackets, func(ref mentionLocator) bool {
+				if _, duplicate := seen[ref]; duplicate {
+					return true
 				}
-				i = j
-				continue
-			}
-			if inlineSize > 0 {
-				i++
-				continue
-			}
-			if b == '\\' && i+1 < len(line) && mentionPunctuation(line[i+1]) {
-				i += 2
-				continue
-			}
-			if destination > 0 {
-				if b == '(' {
-					destination++
-				} else if b == ')' {
-					destination--
-				}
-				i++
-				continue
-			}
-			switch b {
-			case '[':
-				brackets++
-			case ']':
-				if brackets > 0 {
-					brackets--
-					if brackets == 0 && i+1 < len(line) && line[i+1] == '(' {
-						destination = 1
-						i += 2
-						continue
+				if len(result) == mentionEdgeLimit {
+					if limit == "" {
+						limit = "distinct_targets"
 					}
+					return false
 				}
+				seen[ref] = struct{}{}
+				result = append(result, ref)
+				return true
+			})
+			if !more {
+				return ast.WalkStop, nil
 			}
-			if brackets > 0 {
-				i++
-				continue
-			}
-			// Mask explicit URI tokens and angle-bracket autolinks/HTML.
-			if b == '<' && i < lastAngle {
-				if j := strings.IndexByte(line[i+1:], '>'); j >= 0 {
-					i += j + 2
-					continue
-				}
-			}
-			if mentionURLPrefix(line[i:]) && mentionStart(line, i) {
-				for i < len(line) {
-					r, size := utf8.DecodeRuneInString(line[i:])
-					if unicode.IsSpace(r) {
-						break
-					}
-					i += size
-				}
-				continue
-			}
-			if (b != '#' && b != '!') || !mentionStart(line, i) {
-				i++
-				continue
-			}
-			end := i + 1
-			for end < len(line) && line[end] >= '0' && line[end] <= '9' {
-				end++
-			}
-			if end == i+1 || !mentionEnd(line[end:]) {
-				i = end
-				continue
-			}
-			number, err := strconv.ParseInt(line[i+1:end], 10, 64)
-			i = end
-			if err != nil || number <= 0 {
-				continue
-			}
-			kind := "issue"
-			if b == '!' {
-				kind = "pull_request"
-			}
-			loc := mentionLocator{kind, number}
-			if _, duplicate := seen[loc]; duplicate {
-				continue
-			}
-			if len(result) == mentionEdgeLimit {
-				if limit == "" {
-					limit = "distinct_targets"
-				}
-				return result, limit
-			}
-			seen[loc] = struct{}{}
-			result = append(result, loc)
 		}
-	}
+		return ast.WalkContinue, nil
+	})
 	return result, limit
 }
 
-func mentionPunctuation(b byte) bool {
-	return b >= '!' && b <= '/' || b >= ':' && b <= '@' || b >= '[' && b <= '`' || b >= '{' && b <= '~'
+func mentionParagraphPrefix(body string) string {
+	lastBlank, start := 0, 0
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\n' {
+			continue
+		}
+		if strings.Trim(body[start:i], " \t\r") == "" {
+			lastBlank = i + 1
+		}
+		start = i + 1
+	}
+	return body[:lastBlank]
 }
 
-func mentionRun(s string, b byte) int {
-	i := 0
-	for i < len(s) && s[i] == b {
+func mentionHTMLCode(open, tag string) string {
+	if !strings.HasPrefix(tag, "<") || !strings.HasSuffix(tag, ">") {
+		return open
+	}
+	s := tag[1 : len(tag)-1]
+	s, closing := strings.CutPrefix(s, "/")
+	for i, r := range s {
+		if unicode.IsSpace(r) || r == '/' {
+			s = s[:i]
+			break
+		}
+	}
+	s = strings.ToLower(s)
+	if open != "" {
+		if closing && s == open {
+			return ""
+		}
+		return open
+	}
+	if !closing && !strings.HasSuffix(tag, "/>") {
+		switch s {
+		case "code", "pre", "script", "style":
+			return s
+		}
+	}
+	return ""
+}
+
+// Scan plain AST text, but validate a candidate against original bytes on
+// either side. An AST node boundary is not a bare-mention boundary.
+func scanMentionText(body string, start, stop int, brackets *int, add func(mentionLocator) bool) bool {
+	for i := start; i < stop; {
+		b := body[i]
+		if *brackets == 0 && mentionURLPrefix(body[i:stop]) && mentionBoundaryBefore(body, i) {
+			for i < stop {
+				r, size := utf8.DecodeRuneInString(body[i:stop])
+				if unicode.IsSpace(r) {
+					break
+				}
+				i += size
+			}
+			continue
+		}
+		if *brackets == 0 && (b == '#' || b == '!') && mentionBoundaryBefore(body, i) {
+			end := i + 1
+			for end < stop && body[end] >= '0' && body[end] <= '9' {
+				end++
+			}
+			if end > i+1 && mentionBoundaryAfter(body[end:]) {
+				if number, err := strconv.ParseInt(body[i+1:end], 10, 64); err == nil && number > 0 {
+					kind := "issue"
+					if b == '!' {
+						kind = "pull_request"
+					}
+					if !add(mentionLocator{kind, number}) {
+						return false
+					}
+				}
+			}
+			i = end
+			continue
+		}
+		if b == '[' && !mentionEscaped(body, i) {
+			(*brackets)++
+		} else if b == ']' && *brackets > 0 && !mentionEscaped(body, i) {
+			(*brackets)--
+		}
 		i++
+	}
+	return true
+}
+
+func mentionEscapesStart(body string, i int) int {
+	for i > 0 && body[i-1] == '\\' {
+		i--
 	}
 	return i
 }
 
-func mentionFence(line string) (byte, int, string) {
-	line = strings.TrimLeft(line, " \t")
-	// Recognize ordinary blockquote and list marker prefixes as well as
-	// indented continuation lines. This is intentionally not an AST parser.
-	for strings.HasPrefix(line, ">") {
-		line = strings.TrimLeft(line[1:], " \t")
-	}
-	if len(line) >= 2 && strings.ContainsRune("-+*", rune(line[0])) && line[1] == ' ' {
-		line = strings.TrimLeft(line[2:], " \t")
-	} else {
-		i := 0
-		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
-			i++
-		}
-		if i > 0 && i+1 < len(line) && (line[i] == '.' || line[i] == ')') && line[i+1] == ' ' {
-			line = strings.TrimLeft(line[i+2:], " \t")
-		}
-	}
-	if len(line) == 0 || (line[0] != '`' && line[0] != '~') {
-		return 0, 0, ""
-	}
-	n := mentionRun(line, line[0])
-	return line[0], n, line[n:]
+func mentionEscaped(body string, i int) bool {
+	return (i-mentionEscapesStart(body, i))%2 != 0
 }
 
-func mentionStart(line string, i int) bool {
-	// Only even backslash runs reach this scanner as unescaped markers.
-	for i > 0 && line[i-1] == '\\' {
-		i--
+func mentionBoundaryBefore(body string, i int) bool {
+	j := mentionEscapesStart(body, i)
+	if (i-j)%2 != 0 {
+		return false
 	}
-	if i == 0 {
+	if j == 0 {
 		return true
 	}
-	r, _ := utf8.DecodeLastRuneInString(line[:i])
+	r, _ := utf8.DecodeLastRuneInString(body[:j])
 	return unicode.IsSpace(r) || strings.ContainsRune("({\"'«‘“,;", r)
 }
 
-func mentionEnd(tail string) bool {
+func mentionBoundaryAfter(tail string) bool {
 	if tail == "" {
 		return true
 	}
