@@ -182,7 +182,9 @@ the canonical binding inside the MCP process's selected cache and selects the
 sole enabled registration and sole Git authority. When more than one authority
 is registered, call `repository_docs_sources` with the same `repo_id`; its
 selected-cache-scoped result returns only the opaque registration, source, and
-generation selectors needed for an exact retry. Supplying only part of that
+generation selectors needed for an exact retry. For policy, status, and search,
+an explicit selector must match the canonical repository bound in that selected
+cache; another cache's alias does not override the binding. Supplying only part of that
 three-field selector is rejected, and a stale generation fails closed with an
 actionable typed diagnostic. The selected cache path, cache identity, and
 private Git authority remain on the local IPC boundary. Generic service-job

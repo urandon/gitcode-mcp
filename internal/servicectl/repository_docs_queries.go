@@ -41,7 +41,7 @@ type RepositoryDocsSourceListResult struct {
 }
 
 func (s RPCServer) repositoryDocsPolicy(ctx context.Context, req RepositoryDocsQueryRequest) (repositorydocs.PolicyResult, error) {
-	source, repo, err := s.repositoryDocsQuerySource(ctx, req)
+	source, repo, err := s.repositoryDocsQuerySource(ctx, req, true)
 	if err != nil {
 		return repositorydocs.PolicyResult{}, err
 	}
@@ -52,7 +52,7 @@ func (s RPCServer) repositoryDocsPolicy(ctx context.Context, req RepositoryDocsQ
 }
 
 func (s RPCServer) repositoryDocsPlan(ctx context.Context, req RepositoryDocsQueryRequest) (repositorydocs.PlanResult, error) {
-	source, repo, err := s.repositoryDocsQuerySource(ctx, req)
+	source, repo, err := s.repositoryDocsQuerySource(ctx, req, false)
 	if err != nil {
 		return repositorydocs.PlanResult{}, err
 	}
@@ -63,7 +63,7 @@ func (s RPCServer) repositoryDocsPlan(ctx context.Context, req RepositoryDocsQue
 }
 
 func (s RPCServer) repositoryDocsStatus(ctx context.Context, req RepositoryDocsQueryRequest) (repositorydocs.StatusResult, error) {
-	source, repo, err := s.repositoryDocsQuerySource(ctx, req)
+	source, repo, err := s.repositoryDocsQuerySource(ctx, req, true)
 	if err != nil {
 		return repositorydocs.StatusResult{}, err
 	}
@@ -79,7 +79,7 @@ func (s RPCServer) repositoryDocsStatus(ctx context.Context, req RepositoryDocsQ
 }
 
 func (s RPCServer) repositoryDocsSearch(ctx context.Context, req RepositoryDocsQueryRequest) (repositorydocs.SearchResult, error) {
-	source, repo, err := s.repositoryDocsQuerySource(ctx, req)
+	source, repo, err := s.repositoryDocsQuerySource(ctx, req, true)
 	if err != nil {
 		return repositorydocs.SearchResult{}, err
 	}
@@ -100,28 +100,48 @@ func (s RPCServer) repositoryDocsSearch(ctx context.Context, req RepositoryDocsQ
 	})
 }
 
-func (s RPCServer) repositoryDocsQuerySource(ctx context.Context, req RepositoryDocsQueryRequest) (repositoryDocsAdminSource, *repositorydocs.Repository, error) {
+func (s RPCServer) repositoryDocsQuerySource(ctx context.Context, req RepositoryDocsQueryRequest, requireSelectedBinding bool) (repositoryDocsAdminSource, *repositorydocs.Repository, error) {
 	if s.Maintenance == nil {
 		return repositoryDocsAdminSource{}, nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_registration_unavailable"}
 	}
-	source, err := s.repositoryDocsSourceForRequest(ctx, req.RepoID, req.CachePath, req.RepositoryDocsSourceSelector)
+	source, err := s.repositoryDocsReadSource(ctx, req, requireSelectedBinding)
 	if cause := ctx.Err(); cause != nil {
 		return repositoryDocsAdminSource{}, nil, cause
 	}
 	if err != nil {
 		return repositoryDocsAdminSource{}, nil, err
 	}
-	if !repositoryDocsSourceMatchesRepo(ctx, source, req.RepoID) {
-		if cause := ctx.Err(); cause != nil {
-			return repositoryDocsAdminSource{}, nil, cause
-		}
-		return repositoryDocsAdminSource{}, nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_repo_conflict"}
-	}
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
 		return repositoryDocsAdminSource{}, nil, repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable")
 	}
 	return source, repo, nil
+}
+
+func (s RPCServer) repositoryDocsReadSource(ctx context.Context, req RepositoryDocsQueryRequest, requireSelectedBinding bool) (repositoryDocsAdminSource, error) {
+	selector := req.RepositoryDocsSourceSelector
+	if !requireSelectedBinding || strings.TrimSpace(req.CachePath) == "" || strings.TrimSpace(selector.RegistrationID) == "" {
+		return s.repositoryDocsSourceForRequest(ctx, req.RepoID, req.CachePath, selector)
+	}
+	if err := validateRepositoryDocsSourceSelector(selector); err != nil {
+		return repositoryDocsAdminSource{}, err
+	}
+	// Policy, status, and search used to canonicalize in the MCP caller.
+	// Preserve that selected-cache binding here, without caller-side SQLite
+	// bootstrap. An explicit source cannot reinterpret a selected alias.
+	// CLI reads without a selected cache and plans retain selector semantics.
+	_, repoID, err := s.repositoryDocsCacheBinding(ctx, req.RepoID, req.CachePath)
+	if err != nil {
+		return repositoryDocsAdminSource{}, err
+	}
+	source, err := s.Maintenance.repositoryDocsSourceForSelector(selector)
+	if err != nil {
+		return repositoryDocsAdminSource{}, err
+	}
+	if source.RepoID != repoID {
+		return repositoryDocsAdminSource{}, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_repo_conflict"}
+	}
+	return source, nil
 }
 
 func (s RPCServer) repositoryDocsSourceForRequest(ctx context.Context, repoID, cachePath string, selector RepositoryDocsSourceSelector) (repositoryDocsAdminSource, error) {

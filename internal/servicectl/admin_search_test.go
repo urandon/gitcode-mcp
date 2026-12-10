@@ -302,14 +302,15 @@ func TestRPCRepositoryDocsRepoOnlyResolutionStaysInsideSelectedCache(t *testing.
 	maintenance := NewMaintenanceManager(manager, NewJobManager(""), filepath.Join(dir, "managed-caches.json"))
 	server := RPCServer{Manager: manager, Maintenance: maintenance}
 
-	register := func(name, content string) (string, MaintenanceEntry) {
+	register := func(name, repoID, content string) (string, MaintenanceEntry) {
 		t.Helper()
 		cachePath := filepath.Join(dir, name+".db")
 		store, err := cache.NewSQLiteStore(ctx, cachePath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.AddRepository(ctx, cache.RepositoryBinding{RepoID: "owner/repo", Owner: "owner", Name: "repo"}); err != nil {
+		owner, repo, _ := strings.Cut(repoID, "/")
+		if err := store.AddRepository(ctx, cache.RepositoryBinding{RepoID: repoID, Owner: owner, Name: repo, Aliases: []string{"fixture-app"}}); err != nil {
 			t.Fatal(err)
 		}
 		store.Close()
@@ -317,6 +318,7 @@ func TestRPCRepositoryDocsRepoOnlyResolutionStaysInsideSelectedCache(t *testing.
 		localCfg.CachePath = cachePath
 		localCfg.LockPath = cachePath + ".lock"
 		enroll := testMaintenanceEnrollRequest(cachePath, "selected-cache-"+name, MaintenancePolicy{SyncMode: "off"})
+		enroll.RepoID = repoID
 		enroll.ConfigSnapshot = localCfg
 		enroll.ConfigHash = maintenanceHash(localCfg)
 		entry, err := maintenance.Enroll(ctx, enroll)
@@ -331,8 +333,39 @@ func TestRPCRepositoryDocsRepoOnlyResolutionStaysInsideSelectedCache(t *testing.
 		return cachePath, registered
 	}
 
-	firstCache, firstEntry := register("first", "first-cache-only-token")
-	_, secondEntry := register("second", "second-cache-only-token")
+	firstCache, firstEntry := register("first", "owner/repo", "first-cache-only-token")
+	_, secondEntry := register("second", "owner/repo", "second-cache-only-token")
+	thirdCache, differentRepo := register("different", "owner/another", "different-cache-only-token")
+	selector := RepositoryDocsSourceSelector{
+		RegistrationID: differentRepo.RegistrationID, SourceRegistrationID: differentRepo.RepositoryDocs.SourceRegistrationID,
+		SourceRegistrationGeneration: differentRepo.RepositoryDocs.SourceRegistrationGeneration,
+	}
+	for _, method := range []string{"RepositoryDocs.Policy", "RepositoryDocs.Status", "RepositoryDocs.Search"} {
+		t.Run(method, func(t *testing.T) {
+			request := RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: selector, RepoID: "fixture-app", CachePath: firstCache, Query: "different-cache-only-token", Mode: "fulltext"}
+			call := func() (any, error) {
+				t.Helper()
+				params, err := json.Marshal(request)
+				if err != nil {
+					t.Fatal("cannot encode docs read")
+				}
+				return server.dispatch(ctx, method, params)
+			}
+			_, err := call()
+			if d, ok := DescribeDaemonRead(method, err); !ok || d.Code != "repository_docs_source_repo_conflict" {
+				t.Fatal("explicit Git authority ignored an alias collision in the selected cache")
+			}
+			request.RepoID = differentRepo.RepoID
+			_, err = call()
+			if d, ok := DescribeDaemonRead(method, err); !ok || d.Code != "repository_docs_binding_unavailable" {
+				t.Fatal("explicit Git authority bypassed the selected cache's missing binding")
+			}
+			request.RepoID, request.CachePath = "fixture-app", thirdCache
+			if _, err := call(); err != nil {
+				t.Fatal("explicit Git authority no longer works with a matching selected binding")
+			}
+		})
+	}
 	result, err := server.repositoryDocsSearch(ctx, RepositoryDocsQueryRequest{RepoID: "owner/repo", CachePath: firstCache, Query: "first-cache-only-token", Mode: repositorydocs.SearchModeFullText})
 	if err != nil {
 		t.Fatal(err)
