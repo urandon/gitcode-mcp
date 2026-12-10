@@ -156,7 +156,7 @@ var migrations = []migration{
 	{version: 19, apply: applyRepositoryDocsIdentityMigration},
 	{version: 20, apply: applySyncCommitReceiptsMigration},
 	{version: 21, apply: applyMaintenanceLastSuccessMigration},
-	{version: 22, apply: applyMentionProjectionMigration},
+	{version: mentionProjectionSchemaVersion, apply: applyMentionProjectionMigration},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, ftsAvailable bool) error {

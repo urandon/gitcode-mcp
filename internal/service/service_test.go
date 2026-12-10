@@ -6788,6 +6788,9 @@ func (f *brokenStore) GetBacklinksScoped(context.Context, string, string) ([]cac
 func (f *brokenStore) ListBacklinkSummaries(context.Context, string, string, int, int) ([]cache.Source, error) {
 	return nil, nil
 }
+func (f *brokenStore) ListIncomingRelationships(context.Context, cache.RelationshipQuery) (cache.RelationshipPage, error) {
+	return cache.RelationshipPage{}, nil
+}
 func (f *brokenStore) UpsertChunk(context.Context, cache.Chunk) (cache.Chunk, error) {
 	return cache.Chunk{}, nil
 }

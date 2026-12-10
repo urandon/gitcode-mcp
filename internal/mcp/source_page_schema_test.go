@@ -6,7 +6,7 @@ import (
 )
 
 func TestCachedSourcePageDiscoveryMatchesService(t *testing.T) {
-	wanted := map[string]bool{"list_sources": true, "search_sources": true, "source_backlinks": true}
+	wanted := map[string]bool{"list_sources": true, "search_sources": true, "source_backlinks": true, "source_relationships": true}
 	for _, tool := range toolDefs {
 		if !wanted[tool.Name] {
 			continue

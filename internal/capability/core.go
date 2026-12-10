@@ -13,6 +13,7 @@ func CoreCapabilities() []Capability {
 		read("list_sources", "list", "ListSources", "Cached source list; default 20, explicit 1..100, nonnegative offset and kind/provenance/status/label/title filters."),
 		read("get_source", "get", "GetSource", "Get a cached source by stable identity or alias."),
 		read("source_backlinks", "backlinks", "GetBacklinks", "Read cached stable-source backlinks."),
+		read("source_relationships", "relationships", "GetSourceRelationships", "Read indexed incoming cache relationships by stable target, edge type, origin and source kind."),
 		read("resolve_id", "", "ResolveID", "Resolve a cached alias to stable identity."),
 		read("list_chunks", "list-chunks", "ListChunks", "Read bounded cached index chunks."),
 		read("search_chunks", "", "SearchChunks", "Deterministic token search over cached chunks; distinct from hybrid source search."),

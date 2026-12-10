@@ -3815,6 +3815,10 @@ func (s *spyService) GetSource(context.Context, service.GetSourceRequest) (servi
 	s.called("GetSource")
 	return service.SourceRecord{ID: "DOC-123", Path: "docs/backlog.md", Title: "Backlog", Body: "body"}, nil
 }
+func (s *spyService) GetSourceRelationships(context.Context, service.SourceRelationshipsRequest) (service.SourceRelationshipsResult, error) {
+	s.called("GetSourceRelationships")
+	return service.SourceRelationshipsResult{}, nil
+}
 func (s *spyService) GetBacklinks(context.Context, service.GetBacklinksRequest) (service.BacklinksResult, error) {
 	s.called("GetBacklinks")
 	return service.BacklinksResult{RepoID: "fixture-a", ID: "DOC-123", Backlinks: []service.BacklinkResult{{SourceSummary: service.SourceSummary{ID: "TASK-1", Path: "project/tasks/task-1.md"}, TargetID: "DOC-123"}}}, nil

@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	DefaultMentionBackfillLimit = 8
-	MaxMentionBackfillLimit     = 32
+	mentionProjectionSchemaVersion = 22
+	DefaultMentionBackfillLimit    = 8
+	MaxMentionBackfillLimit        = 32
 )
 
 func applyMentionProjectionMigration(ctx context.Context, tx *sql.Tx, _ bool) error {

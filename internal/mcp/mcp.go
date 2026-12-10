@@ -34,6 +34,7 @@ type serviceInterface interface {
 	GetSource(context.Context, service.GetSourceRequest) (service.SourceRecord, error)
 	ListSources(context.Context, service.ListSourcesRequest) (service.ListSourcesResult, error)
 	GetBacklinks(context.Context, service.GetBacklinksRequest) (service.BacklinksResult, error)
+	GetSourceRelationships(context.Context, service.SourceRelationshipsRequest) (service.SourceRelationshipsResult, error)
 	ResolveID(context.Context, service.ResolveIDRequest) (service.ResolvedID, error)
 	GetSyncStatus(context.Context, service.SyncStatusRequest) (service.SyncStatusResult, error)
 	SyncStatus(context.Context, service.ListSourcesRequest) (service.SyncStatusSummaryResult, error)
@@ -575,7 +576,7 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "source_backlinks",
-		Description: "List cached sources that link to the given id, ordered by stable source id. Defaults to 20 results; continue with offset.",
+		Description: "List cached sources that link to the given id, ordered by stable source id. Defaults to 20 results; continue with offset. For typed evidence and body mentions use source_relationships.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
@@ -586,6 +587,19 @@ var toolDefs = []toolDefinition{
 			},
 			Required: []string{"repo_id", "id"},
 		},
+	},
+	{
+		Name:        "source_relationships",
+		Description: "Page typed incoming cache relationships to a stable target. Filter by edge_type, origin or source_kind, e.g. mention in pr_comment. Read coverage separately from matches; no live fetch or backfill.",
+		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{
+			"repo_id":     {Type: "string", Description: "Configured repository id.", MinLength: 1},
+			"target_id":   {Type: "string", Description: "Exact cached stable source ID, e.g. ISSUE-42; not a URL, shorthand or provider ID.", MinLength: 1},
+			"edge_type":   {Type: "string", Description: "Exact edge type, e.g. parent, milestone, reference or mention. Provider relations are not ingested."},
+			"origin":      {Type: "string", Description: "Evidence origin. provider_confirmed currently returns no rows.", Enum: []string{"stored_link", "extracted_text", "provider_confirmed"}},
+			"source_kind": {Type: "string", Description: "Exact kind of the referring source, e.g. pr_comment."},
+			"limit":       {Type: "integer", Description: "Maximum relationships; default 20.", Minimum: float64Ptr(1), Maximum: float64Ptr(100), Default: 20.0},
+			"offset":      {Type: "integer", Description: "Resume with next_offset on unchanged cached rows.", Minimum: float64Ptr(0), Default: 0.0},
+		}, Required: []string{"repo_id", "target_id"}},
 	},
 	{
 		Name:        "resolve_id",
@@ -1093,6 +1107,7 @@ var preWriteToolListOrder = []string{
 	"link_check",
 	"cache_status",
 	"source_backlinks",
+	"source_relationships",
 	"resolve_id",
 	"sync_status",
 	"export_snapshot",
@@ -1218,6 +1233,7 @@ func (s *Server) toolRegistry() toolRegistry {
 	registerTool(registry, "link_check", s.callLinkCheck)
 	registerTool(registry, "cache_status", s.callCacheStatus)
 	registerTool(registry, "source_backlinks", s.callSourceBacklinks)
+	registerTool(registry, "source_relationships", s.callSourceRelationships)
 	registerTool(registry, "resolve_id", s.callResolveID)
 	registerTool(registry, "sync_status", s.callSyncStatus)
 	registerTool(registry, "export_snapshot", s.callExportSnapshot)
@@ -2393,6 +2409,31 @@ func (s *Server) callSourceBacklinks(ctx context.Context, id *json.RawMessage, a
 		Content:           []toolContentItem{{Type: "text", Text: text}},
 		StructuredContent: results,
 	})
+}
+
+func (s *Server) callSourceRelationships(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
+	var a struct {
+		service.SourceRelationshipsRequest
+		Limit *int `json:"limit,omitempty"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.RepoID) == "" || strings.TrimSpace(a.TargetID) == "" {
+		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "repo_id and target_id are required"})
+		return
+	}
+	ctxInfo := domainErrorContext{Operation: "source_relationships", RepoID: a.RepoID}
+	if a.Limit != nil {
+		if *a.Limit == 0 {
+			s.writeOperationalError(id, service.ErrInvalidQuery{Field: "limit", Message: "limit must be between 1 and 100"}, ctxInfo)
+			return
+		}
+		a.SourceRelationshipsRequest.Limit = *a.Limit
+	}
+	result, err := s.svc.GetSourceRelationships(ctx, a.SourceRelationshipsRequest)
+	if err != nil {
+		s.writeOperationalError(id, err, ctxInfo)
+		return
+	}
+	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: result.Text()}}, StructuredContent: result})
 }
 
 type resolveIDArgs struct {
