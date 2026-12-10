@@ -240,8 +240,8 @@ func (s *SQLiteStore) ListSources(ctx context.Context, filter SourceFilter) ([]S
 	query += predicates + ` ORDER BY repo_id, id`
 	args = append(args, metadataArgs...)
 	if filter.Limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, filter.Limit)
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, filter.Limit, filter.Offset)
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -363,12 +363,12 @@ func (s *SQLiteStore) searchSourcesFallback(ctx context.Context, query SearchQue
 	needle := normalizeSearchQuery(query.Query)
 	predicates, args := sourcePredicates("", query.Status, query.TitleContains, query.Labels, query.LabelsMatch)
 	base := []any{query.RepoID, query.RepoID, query.Kind, query.Kind, query.Provenance, query.Provenance, "%" + needle + "%", "%" + needle + "%"}
-	rows, err := s.db.QueryContext(ctx, `SELECT repo_id, id, path, title, body, provenance FROM sources WHERE (? = '' OR repo_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR provenance = ?) AND (lower(title) LIKE ? OR lower(body) LIKE ?)`+predicates+` ORDER BY repo_id, id, path`, append(base, args...)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT repo_id, id, path, title, body, provenance, updated_at FROM sources WHERE (? = '' OR repo_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR provenance = ?) AND (lower(title) LIKE ? OR lower(body) LIKE ?)`+predicates+` ORDER BY repo_id, id, path`, append(base, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSearchResults(rows, needle, query.Limit)
+	return scanSearchResults(rows, needle, query)
 }
 
 func (s *SQLiteStore) searchSourcesFTS(ctx context.Context, query SearchQuery) ([]SearchResult, error) {
@@ -379,7 +379,7 @@ func (s *SQLiteStore) searchSourcesFTS(ctx context.Context, query SearchQuery) (
 	match := ftsMatchQuery(needle)
 	predicates, args := sourcePredicates("s.", query.Status, query.TitleContains, query.Labels, query.LabelsMatch)
 	base := []any{query.RepoID, query.RepoID, query.Kind, query.Kind, query.Provenance, query.Provenance, match}
-	rows, err := s.db.QueryContext(ctx, `SELECT s.repo_id, s.id, s.path, s.title, s.body, s.provenance
+	rows, err := s.db.QueryContext(ctx, `SELECT s.repo_id, s.id, s.path, s.title, s.body, s.provenance, s.updated_at
 FROM fts_index f
 JOIN sources s ON s.repo_id = f.repo_id AND s.id = f.source_id
 WHERE (? = '' OR s.repo_id = ?) AND (? = '' OR s.kind = ?) AND (? = '' OR s.provenance = ?) AND fts_index MATCH ?
@@ -388,7 +388,7 @@ WHERE (? = '' OR s.repo_id = ?) AND (? = '' OR s.kind = ?) AND (? = '' OR s.prov
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSearchResults(rows, needle, query.Limit)
+	return scanSearchResults(rows, needle, query)
 }
 
 func (s *SQLiteStore) repairSearchProjection(ctx context.Context, repoID string) (err error) {
@@ -429,14 +429,22 @@ WHERE (? = '' OR s.repo_id = ?)
 	return tx.Commit()
 }
 
-func scanSearchResults(rows *sql.Rows, needle string, limit int) ([]SearchResult, error) {
+func scanSearchResults(rows *sql.Rows, needle string, query SearchQuery) ([]SearchResult, error) {
 	var results []SearchResult
 	for rows.Next() {
-		var repoID, id, path, title, body, provenance string
-		if err := rows.Scan(&repoID, &id, &path, &title, &body, &provenance); err != nil {
+		var repoID, id, path, title, body, provenance, updatedAt string
+		if err := rows.Scan(&repoID, &id, &path, &title, &body, &provenance, &updatedAt); err != nil {
 			return nil, err
 		}
-		results = append(results, SearchResult{RepoID: repoID, ID: id, Path: path, Title: title, Snippet: snippet(title+"\n"+body, needle), Score: searchScore(title, body, needle), Line: lineFor(body, needle), Provenance: Provenance(provenance)})
+		score := searchScore(title, body, needle)
+		if query.ExactSourceID != "" && id == query.ExactSourceID {
+			score = max(score, 100)
+		}
+		result := SearchResult{RepoID: repoID, ID: id, Path: path, Title: title, Snippet: snippet(title+"\n"+body, needle), Score: score, Line: lineFor(body, needle), Provenance: Provenance(provenance)}
+		if query.RankSourcesByUpdatedAt {
+			result.updatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+		}
+		results = append(results, result)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -445,13 +453,19 @@ func scanSearchResults(rows *sql.Rows, needle string, limit int) ([]SearchResult
 		if results[i].Score != results[j].Score {
 			return results[i].Score > results[j].Score
 		}
+		if query.RankSourcesByUpdatedAt {
+			a, b := results[i].updatedAt, results[j].updatedAt
+			if !a.Equal(b) {
+				return a.Before(b)
+			}
+		}
 		if results[i].ID != results[j].ID {
 			return results[i].ID < results[j].ID
 		}
 		return results[i].Path < results[j].Path
 	})
-	if limit > 0 && len(results) > limit {
-		results = results[:limit]
+	if query.Limit > 0 && len(results) > query.Limit {
+		results = results[:query.Limit]
 	}
 	return results, nil
 }

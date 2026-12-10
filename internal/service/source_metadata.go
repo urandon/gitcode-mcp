@@ -88,5 +88,5 @@ func (s *Service) searchMetadataOnly(ctx context.Context, req SearchSourcesReque
 	for i, source := range listed.Results {
 		results = append(results, SearchSourceResult{RepoID: source.RepoID, ID: source.ID, Path: source.Path, Title: source.Title, Kind: source.Kind, Status: source.Status, Provenance: source.Provenance, Snippet: source.Title, Rank: req.Offset + i + 1, Citations: []SearchCitation{}})
 	}
-	return SearchSourcesResult{RepoID: listed.RepoID, Query: req.Query, Filters: filters, RequestedMode: mode, EffectiveMode: SearchModeFullText, SearchMode: SearchModeFullText, RAGState: "not_requested", Repair: SearchRepairStatus{State: "not_needed"}, Results: results, Limit: limit, Offset: req.Offset}, nil
+	return SearchSourcesResult{RepoID: listed.RepoID, Query: req.Query, Filters: filters, RequestedMode: mode, EffectiveMode: SearchModeFullText, SearchMode: SearchModeFullText, RAGState: "not_requested", Repair: SearchRepairStatus{State: "not_needed"}, Results: results, Limit: limit, Offset: req.Offset, SourcePageContinuation: listed.SourcePageContinuation}, nil
 }

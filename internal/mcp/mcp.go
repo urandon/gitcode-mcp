@@ -1311,6 +1311,7 @@ func (s *Server) callSearchSources(ctx context.Context, id *json.RawMessage, arg
 		quotedID, _ := json.Marshal(r.ID)
 		text += fmt.Sprintf("%d %.6f stable_source_id=%s %s:%s\n", r.Rank, r.Match.FusionScore, quotedID, r.Path, r.Snippet)
 	}
+	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},
@@ -1423,6 +1424,7 @@ func (s *Server) callListSources(ctx context.Context, id *json.RawMessage, args 
 		}
 		text += fmt.Sprintf("stable_source_id=%s %s %s\n", r.StableSourceID, r.Path, r.Title)
 	}
+	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},
@@ -2346,6 +2348,7 @@ func (s *Server) callSourceBacklinks(ctx context.Context, id *json.RawMessage, a
 	for _, r := range results.Backlinks {
 		text += fmt.Sprintf("%s %s %s\n", r.ID, r.Path, r.Kind)
 	}
+	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},

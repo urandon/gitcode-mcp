@@ -42,6 +42,61 @@ func TestBacklinks(t *testing.T) {
 	}
 }
 
+func TestBacklinkSummariesBoundRowsWithoutBodiesOrEdgeDeduplication(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t, ctx)
+	defer store.Close()
+	mustUpsertGraph(t, ctx, store, SourceGraph{Source: testSource("DOC-123", "doc", "Target")})
+	for _, id := range []string{"TASK-002", "TASK-001"} {
+		source := testSource(id, "task", id)
+		source.Path = "project/" + id + ".md"
+		source.Body = "detail that is not part of a summary"
+		mustUpsertGraph(t, ctx, store, SourceGraph{Source: source, Identities: []Identity{{AliasType: "path", Alias: source.Path}}, Links: []Link{
+			{TargetID: "DOC-123", Kind: "parent"},
+			{TargetID: "DOC-123", Kind: "reference"},
+		}})
+	}
+	all, err := store.GetBacklinksScoped(ctx, "fixture-a", "DOC-123")
+	if err != nil || len(all) != 4 || all[1].Body == "" {
+		t.Fatalf("full backlink fixture: %d rows, %v", len(all), err)
+	}
+	summary, err := store.ListBacklinkSummaries(ctx, "fixture-a", "DOC-123", 2, 1)
+	if err != nil || len(summary) != 2 || summary[0].ID != "TASK-001" || summary[1].ID != "TASK-002" {
+		t.Fatalf("wrong bounded edge page: %+v, %v", summary, err)
+	}
+	for _, row := range summary {
+		if row.Body != "" || len(row.Aliases) != 1 {
+			t.Fatalf("summary must keep its aliases without a body: %+v", row)
+		}
+	}
+
+	// Legacy databases can contain orphan edges. They must not consume
+	// either a returned slot or the one-row lookahead.
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sources WHERE repo_id=? AND id=?`, "fixture-a", "TASK-001"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{0, 1} {
+		page, err := store.ListBacklinkSummaries(ctx, "fixture-a", "DOC-123", 2, offset)
+		if err != nil || len(page) != 2-offset || page[0].ID != "TASK-002" {
+			t.Fatalf("orphan consumed a slot at offset %d: %+v, %v", offset, page, err)
+		}
+	}
+}
+
 func TestListSourcesHydratesAliasesInBatchesAndKeepsRepoScope(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t, ctx)

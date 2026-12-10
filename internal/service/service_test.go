@@ -6773,6 +6773,9 @@ func (f *brokenStore) GetBacklinks(context.Context, string) ([]cache.Source, err
 func (f *brokenStore) GetBacklinksScoped(context.Context, string, string) ([]cache.Source, error) {
 	return nil, nil
 }
+func (f *brokenStore) ListBacklinkSummaries(context.Context, string, string, int, int) ([]cache.Source, error) {
+	return nil, nil
+}
 func (f *brokenStore) UpsertChunk(context.Context, cache.Chunk) (cache.Chunk, error) {
 	return cache.Chunk{}, nil
 }

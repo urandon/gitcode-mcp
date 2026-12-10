@@ -4258,6 +4258,7 @@ func renderSearchText(w io.Writer, result service.SearchSourcesResult) {
 		}
 		fmt.Fprintf(w, "%d %.6f %s %s %s:%d:%s\n", item.Rank, item.Match.FusionScore, item.RepoID, item.ID, item.Path, line, item.Snippet)
 	}
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderListText(w io.Writer, result service.ListSourcesResult) {
@@ -4268,6 +4269,7 @@ func renderListText(w io.Writer, result service.ListSourcesResult) {
 		}
 		fmt.Fprintf(w, "%s stable_source_id=%s %s %s %s %s\n", item.RepoID, item.StableSourceID, item.Kind, item.Status, item.Path, item.Title)
 	}
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderGetText(w io.Writer, result service.SourceRecord) {
@@ -4282,6 +4284,7 @@ func renderBacklinksText(w io.Writer, result service.BacklinksResult) {
 	for _, item := range result.Backlinks {
 		fmt.Fprintf(w, "%s %s %s %s\n", item.ID, item.Path, item.Title, item.TargetID)
 	}
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderChunkQueryText(w io.Writer, result service.ChunkQueryResult) {

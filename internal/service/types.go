@@ -166,6 +166,7 @@ type SearchSourcesRequest struct {
 }
 
 type SearchSourcesResult struct {
+	SourcePageContinuation
 	Filters        *SourceMetadataFilters `json:"filters,omitempty"`
 	RepoID         string                 `json:"repo_id"`
 	Query          string                 `json:"query"`
@@ -267,14 +268,8 @@ type ListSourcesRequest struct {
 	Offset        int      `json:"offset,omitempty"`
 }
 
-func (r ListSourcesRequest) limitPlusOffset() int {
-	if r.Limit <= 0 {
-		return 0
-	}
-	return r.Limit + r.Offset
-}
-
 type ListSourcesResult struct {
+	SourcePageContinuation
 	Filters *SourceMetadataFilters `json:"filters,omitempty"`
 	RepoID  string                 `json:"repo_id"`
 	Results []SourceSummary        `json:"results"`
@@ -306,6 +301,7 @@ type GetBacklinksRequest struct {
 }
 
 type BacklinksResult struct {
+	SourcePageContinuation
 	RepoID    string           `json:"repo_id"`
 	ID        string           `json:"id"`
 	Backlinks []BacklinkResult `json:"backlinks"`

@@ -775,6 +775,9 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	if semanticLimit > 400 {
 		semanticLimit = 400
 	}
+	if lexicalLimit < int(^uint(0)>>1) {
+		lexicalLimit++
+	}
 	lexical, updated, err := s.searchSourceLexicalCandidates(ctx, repoID, req, lexicalLimit)
 	if err != nil {
 		return SearchSourcesResult{}, err
@@ -793,7 +796,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	}
 	if mode == SearchModeFullText {
 		base.RAGState = "not_requested"
-		base.Results = pageSearchSources(lexical, req.Offset, limit)
+		setSearchPage(&base, lexical, pageScopeCache)
 		for i := range base.Results {
 			base.Results[i].Rank = req.Offset + i + 1
 			base.Results[i].Match.LexicalRank = req.Offset + i + 1
@@ -807,7 +810,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	if s.ragSearch == nil {
 		base.FallbackReason = "rag_disabled"
 		base.Repair.State = "enable_required"
-		base.Results = pageSearchSources(lexical, req.Offset, limit)
+		setSearchPage(&base, lexical, pageScopeCache)
 		decorateLexicalFallback(ctx, s, &base, repoID, req.Offset)
 		return base, nil
 	}
@@ -817,7 +820,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	}
 	if semanticSourceIDs != nil && len(semanticSourceIDs) == 0 {
 		base.RAGState = "not_requested"
-		base.Results = pageSearchSources(lexical, req.Offset, limit)
+		setSearchPage(&base, lexical, pageScopeCache)
 		decorateLexicalFallback(ctx, s, &base, repoID, req.Offset)
 		return base, nil
 	}
@@ -835,7 +838,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 		base.RAGState = "unavailable"
 		base.FallbackReason = reason
 		base.Repair.State = "needed"
-		base.Results = pageSearchSources(lexical, req.Offset, limit)
+		setSearchPage(&base, lexical, pageScopeCache)
 		decorateLexicalFallback(ctx, s, &base, repoID, req.Offset)
 		return base, nil
 	}
@@ -843,7 +846,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 		base.RAGState = ragStateForFallback(ragResult)
 		base.FallbackReason = reason
 		base.Repair.State = "needed"
-		base.Results = pageSearchSources(lexical, req.Offset, limit)
+		setSearchPage(&base, lexical, pageScopeCache)
 		decorateLexicalFallback(ctx, s, &base, repoID, req.Offset)
 		return base, nil
 	}
@@ -859,7 +862,7 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	if err != nil {
 		return SearchSourcesResult{}, err
 	}
-	base.Results = pageSearchSources(out, req.Offset, limit)
+	setSearchPage(&base, out, pageScopeHybrid)
 	for i := range base.Results {
 		base.Results[i].Rank = req.Offset + i + 1
 	}
@@ -899,7 +902,8 @@ func (s *Service) searchSemanticSourceIDs(ctx context.Context, repoID string, re
 }
 
 func (s *Service) searchSourceLexicalCandidates(ctx context.Context, repoID string, req SearchSourcesRequest, limit int) ([]SearchSourceResult, map[string]time.Time, error) {
-	results, err := s.store.SearchSources(ctx, cache.SearchQuery{RepoID: repoID, Query: req.Query, Kind: req.Kind, Provenance: cache.Provenance(req.Provenance), Status: req.Status, Labels: req.Labels, LabelsMatch: req.LabelsMatch, TitleContains: req.TitleContains, Limit: limit})
+	stableID, _ := s.resolveScopedStableID(ctx, repoID, req.Query, "", "")
+	results, err := s.store.SearchSources(ctx, cache.SearchQuery{RepoID: repoID, Query: req.Query, Kind: req.Kind, Provenance: cache.Provenance(req.Provenance), Status: req.Status, Labels: req.Labels, LabelsMatch: req.LabelsMatch, TitleContains: req.TitleContains, Limit: limit, RankSourcesByUpdatedAt: true, ExactSourceID: stableID})
 	if err != nil {
 		return nil, nil, normalizeError(err, "search", req.Query)
 	}
@@ -914,7 +918,7 @@ func (s *Service) searchSourceLexicalCandidates(ctx context.Context, repoID stri
 		line := nullableLine(result.Line)
 		out = append(out, SearchSourceResult{RepoID: source.RepoID, ID: result.ID, Path: result.Path, Title: result.Title, Kind: source.Kind, Status: source.Status, Provenance: string(source.Provenance), Snippet: result.Snippet, LineStart: line, LineEnd: line, Score: result.Score, Citations: []SearchCitation{}})
 	}
-	if stableID, err := s.resolveScopedStableID(ctx, repoID, req.Query, "", ""); err == nil {
+	if stableID != "" {
 		seen := false
 		for _, item := range out {
 			if item.ID == stableID {
@@ -1115,15 +1119,18 @@ func decorateLexicalFallback(ctx context.Context, s *Service, result *SearchSour
 	}
 }
 
-func pageSearchSources(results []SearchSourceResult, offset, limit int) []SearchSourceResult {
+func setSearchPage(result *SearchSourcesResult, results []SearchSourceResult, scope string) {
+	offset, limit := result.Offset, result.Limit
+	result.SourcePageContinuation = sourcePageContinuation(scope, offset, limit, len(results) > offset+limit)
 	if offset >= len(results) {
-		return []SearchSourceResult{}
+		result.Results = []SearchSourceResult{}
+		return
 	}
 	end := offset + limit
 	if end > len(results) {
 		end = len(results)
 	}
-	return append([]SearchSourceResult(nil), results[offset:end]...)
+	result.Results = append([]SearchSourceResult(nil), results[offset:end]...)
 }
 
 func searchCoverageFromRAG(result rag.SearchResult) SearchRAGCoverage {
@@ -1231,12 +1238,28 @@ func (s *Service) listSources(ctx context.Context, req ListSourcesRequest) (List
 	if err != nil {
 		return ListSourcesResult{}, err
 	}
-	sources, err := s.store.ListSources(ctx, cache.SourceFilter{RepoID: repoID, Kind: req.Kind, Status: req.Status, Labels: req.Labels, LabelsMatch: req.LabelsMatch, TitleContains: req.TitleContains, Provenance: cache.Provenance(req.Provenance), Limit: req.limitPlusOffset()})
+	fetchLimit := req.Limit
+	if fetchLimit > 0 {
+		fetchLimit++
+	}
+	query := cache.SourceFilter{RepoID: repoID, Kind: req.Kind, Status: req.Status, Labels: req.Labels, LabelsMatch: req.LabelsMatch, TitleContains: req.TitleContains, Provenance: cache.Provenance(req.Provenance), Limit: fetchLimit, Offset: req.Offset}
+	sources, err := s.store.ListSources(ctx, query)
 	if err != nil {
 		return ListSourcesResult{}, normalizeError(err, "sources", "")
 	}
 	if len(sources) == 0 && filters == nil {
-		return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
+		if req.Offset == 0 || req.Limit <= 0 {
+			return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
+		}
+		// An exhausted page is not the same as an initially empty selection.
+		query.Limit, query.Offset = 1, 0
+		first, err := s.store.ListSources(ctx, query)
+		if err != nil {
+			return ListSourcesResult{}, normalizeError(err, "sources", "")
+		}
+		if len(first) == 0 {
+			return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
+		}
 	}
 	sort.SliceStable(sources, func(i, j int) bool {
 		if sources[i].ID != sources[j].ID {
@@ -1244,12 +1267,17 @@ func (s *Service) listSources(ctx context.Context, req ListSourcesRequest) (List
 		}
 		return sources[i].Path < sources[j].Path
 	})
-	sources = sliceSources(sources, req.Offset, req.Limit)
+	more := req.Limit > 0 && len(sources) > req.Limit
+	if more {
+		sources = sources[:req.Limit]
+	} else if req.Limit <= 0 {
+		sources = sliceSources(sources, req.Offset, req.Limit)
+	}
 	out := make([]SourceSummary, 0, len(sources))
 	for _, source := range sources {
 		out = append(out, sourceSummary(source))
 	}
-	return ListSourcesResult{RepoID: repoID, Results: out, Limit: req.Limit, Offset: req.Offset, Filters: filters}, nil
+	return ListSourcesResult{RepoID: repoID, Results: out, Limit: req.Limit, Offset: req.Offset, Filters: filters, SourcePageContinuation: sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)}, nil
 }
 
 func (s *Service) GetBacklinks(ctx context.Context, req GetBacklinksRequest) (BacklinksResult, error) {
@@ -1275,7 +1303,12 @@ func (s *Service) getBacklinks(ctx context.Context, req GetBacklinksRequest) (Ba
 	if err != nil {
 		return BacklinksResult{}, err
 	}
-	backlinks, err := s.store.GetBacklinksScoped(ctx, repoID, id)
+	var backlinks []cache.Source
+	if req.Limit > 0 {
+		backlinks, err = s.store.ListBacklinkSummaries(ctx, repoID, id, req.Limit+1, req.Offset)
+	} else {
+		backlinks, err = s.store.GetBacklinksScoped(ctx, repoID, id)
+	}
 	if err != nil {
 		return BacklinksResult{}, normalizeError(err, "backlinks", id)
 	}
@@ -1285,12 +1318,15 @@ func (s *Service) getBacklinks(ctx context.Context, req GetBacklinksRequest) (Ba
 		}
 		return backlinks[i].Path < backlinks[j].Path
 	})
-	backlinks = sliceSources(backlinks, req.Offset, req.Limit)
+	more := req.Limit > 0 && len(backlinks) > req.Limit
+	if more {
+		backlinks = backlinks[:req.Limit]
+	}
 	out := make([]BacklinkResult, 0, len(backlinks))
 	for _, source := range backlinks {
 		out = append(out, BacklinkResult{SourceSummary: sourceSummary(source), TargetID: id})
 	}
-	return BacklinksResult{RepoID: repoID, ID: id, Backlinks: out, Limit: req.Limit, Offset: req.Offset}, nil
+	return BacklinksResult{RepoID: repoID, ID: id, Backlinks: out, Limit: req.Limit, Offset: req.Offset, SourcePageContinuation: sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)}, nil
 }
 
 func (s *Service) ResolveID(ctx context.Context, req ResolveIDRequest) (ResolvedID, error) {

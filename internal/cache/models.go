@@ -41,6 +41,7 @@ type Store interface {
 	ListLinks(context.Context, LinkFilter) ([]Link, error)
 	GetBacklinks(context.Context, string) ([]Source, error)
 	GetBacklinksScoped(context.Context, string, string) ([]Source, error)
+	ListBacklinkSummaries(context.Context, string, string, int, int) ([]Source, error)
 	UpsertChunk(context.Context, Chunk) (Chunk, error)
 	GetChunks(context.Context, string) ([]Chunk, error)
 	GetChunksScoped(context.Context, string, string) ([]Chunk, error)
@@ -522,6 +523,7 @@ type SourceFilter struct {
 	TitleContains string
 	Provenance    Provenance
 	Limit         int
+	Offset        int
 }
 
 func (f *SourceFilter) SetProvenance(provenance Provenance) {
@@ -538,6 +540,9 @@ type SearchQuery struct {
 	TitleContains string
 	Provenance    Provenance
 	Limit         int
+	// Source search ranks before limiting; record search has its own ordering.
+	RankSourcesByUpdatedAt bool
+	ExactSourceID          string
 }
 
 func (q *SearchQuery) SetProvenance(provenance Provenance) {
@@ -553,6 +558,7 @@ type SearchResult struct {
 	Score      float64
 	Line       int
 	Provenance Provenance
+	updatedAt  time.Time
 }
 
 type Identity struct {
