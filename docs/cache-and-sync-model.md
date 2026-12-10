@@ -423,9 +423,49 @@ The older `chunks.embedding` column is a legacy placeholder. It is nullable and 
 
 `rag_index_runs` stores long-running indexer progress: namespace, profile, status, total/embedded/skipped/failed counts, timestamps, error class, message, and small metadata. CLI/MCP progress surfaces can read this without contacting the embedding provider.
 
+## Tracker Mention Projection
+
+The cache derives references from issue and pull request descriptions and
+their comments. Bare `#42` is an issue locator and `!42` is a pull request
+locator in the same bound repository. Positive decimal forms are normalized
+and repeated occurrences in one source produce one relation. Escaped
+markers, fenced and inline code, bracketed Markdown and link destinations,
+URI fragments, and repository-qualified references are not treated as local
+mentions. This is a conservative recognizer, not a general Markdown link
+resolver: an unclosed code span suppresses the rest of its paragraph.
+
+The cache writes this projection in the same transaction as the source
+revision. Deleting a source removes its outgoing mentions; editing it
+replaces them without changing structural links. Incoming locators are
+indexed by repository, kind and number. A locator resolves only through an
+existing typed, canonical decimal alias in that repo (also accepting legacy
+`issues` aliases when they do not conflict). Until that target arrives it
+remains an unresolved locator, not a fabricated stable ID. A later alias
+change or target removal is reflected without re-reading source bodies.
+
+Schema migration creates the projection and progress tables only. Use
+`gitcode-mcp mentions-backfill --repo REPO [--limit N] [--format json]` to
+advance one local batch on a migrated cache. It scans at most eight source
+identities by default (range 1–32) with an internal durable frontier, skips
+already-projected sources, and commits progress together with the affected
+rows. Repeat until `complete` is true. `scanned` counts identities traversed,
+`processed` counts bodies projected, and `limited` counts bodies restricted
+by the per-source budget. The totals are committed backfill history, not
+live coverage. The operation has no network/provider effects and is not an
+MCP or browser mutation. Newly written sources project immediately without
+waiting for backfill.
+
+Each source is capped at 256 KiB (whole lines only when truncating) and 512
+distinct target locators. A cap is explicit in the source projection;
+finished backfill does not imply all bodies were searched exhaustively or
+that a remote repository is complete. No body text is copied to the
+projection. Standard cache-first reads do not invoke the parser or repair
+the projection. The existing backlinks API still exposes its structural
+source summaries; this projection does not add a public query.
+
 ## Cache Migration
 
-The implemented cache schema version is `21`, matching `currentSchemaVersion` in `internal/cache/schema.go`.
+The implemented cache schema version is `22`, matching `currentSchemaVersion` in `internal/cache/schema.go`.
 
 The primary version source is the SQLite `schema_version` table. Migrations also update `PRAGMA user_version` as an additive SQLite diagnostic bridge, but cache compatibility decisions use `schema_version`.
 
@@ -445,12 +485,12 @@ Compatibility policy:
 
 | Detected version | Behavior | Operator action |
 | --- | --- | --- |
-| New empty cache | Initialize normally at schema version 21 | None |
-| 21 | Open normally; reads and writes are allowed | None |
-| 2-20 | Open read-compatible but writes are blocked until migration | Run `gitcode-mcp migrate-cache --confirm` |
+| New empty cache | Initialize normally at schema version 22 | None |
+| 22 | Open normally; reads and writes are allowed | None |
+| 2-21 | Open read-compatible but writes are blocked until migration | Run `gitcode-mcp migrate-cache --confirm` |
 | 1 | Block migration as pre-supported/iteration-1-equivalent | Confirm the selected cache path, move aside or delete only that cache file, then re-sync |
 | 0, missing, or empty `schema_version` in a non-empty cache | Block as pre-schema-versioning or unknown | Confirm the selected cache path, move aside or delete only that cache file, then re-sync |
-| Greater than 21 | Block as newer than this binary supports | Upgrade `gitcode-mcp` to a binary that supports the schema |
+| Greater than 22 | Block as newer than this binary supports | Upgrade `gitcode-mcp` to a binary that supports the schema |
 
 `gitcode-mcp migrate-cache --confirm` runs supported older-version migrations in place from the selected effective cache path, including repo-local cache selection when run from a repo-local workspace. Explicit `--cache-path` still overrides repo-local discovery for emergency repair. Before any schema mutation, the command inspects the coordinator identity and supported schema range. An installed coordinator is unloaded and observed until both its process and control socket are gone; an unowned foreground coordinator makes migration fail closed. The WAL is checkpointed, a backup is created at `{cache-path}.backup-{timestamp}`, and that backup must pass `integrity_check`, schema-version, and cache-identity verification. All pending schema steps then commit as one transaction, so a failed step leaves the original schema and identity intact. A private cache-adjacent recovery intent is written before coordination and retained until compatible service installation, restart, and schema-range health verification complete. While that intent exists, an invocation without `--confirm` returns `recovery_required` and cannot report `up_to_date`; re-running the confirmed command resumes the intent even when the schema transaction already committed. After verified restart, the CLI atomically publishes a completion receipt containing the private cache UUID, target binary identity/range, and backup/identity verification results, then clears the pending intent. Admin never exposes the UUID or filesystem locations: it accepts the receipt as success evidence only when both verification flags are true and its UUID, schema, binary identity, and range exactly match the live cache and daemon. Machine-readable output records quiesce, backup verification, identity preservation, compatible target identity, restart, and recovery state.
 
@@ -474,6 +514,10 @@ Schema version 20 adds checksum-bound durable sync commit receipts. A receipt is
 written in the same transaction as cache graphs and frontiers so restart can
 distinguish “SQLite committed, journal terminal write failed” from an uncommitted
 stage without repeating provider traffic.
+
+Schema version 22 adds an empty [mention projection](#tracker-mention-projection);
+migration does not parse old bodies. Repeated explicit local
+`mentions-backfill` slices can populate it after the migration.
 
 Schema version 21 adds `last_success_at` to maintenance frontiers. A degraded
 observation can replace the current status and error while retaining the most

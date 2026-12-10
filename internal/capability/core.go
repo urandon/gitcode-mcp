@@ -63,6 +63,7 @@ func CoreCapabilities() []Capability {
 		{"service_lifecycle", "service", "ServiceLifecycle", "Machine service install/start/repair/stop and local test jobs are explicit CLI handoffs, not MCP methods.", SafetyBackgroundJob},
 		{"rag_setup", "rag", "RAGSetup", "Provider/model installation and download require explicit local CLI setup authority, never an implicit MCP effect.", SafetyDestructiveLocalMaintenance},
 		{"cache_migration", "migrate-cache", "MigrateCache", "Schema migrations are explicit local CLI maintenance, never a read or MCP bootstrap.", SafetyDestructiveLocalMaintenance},
+		{"mention_backfill", "mentions-backfill", "BackfillMentions", "Advance one bounded slice of the derived mention projection in the selected local cache; no provider contact.", SafetyBackgroundJob},
 		{"repository_binding", "bind", "AddRepositoryBinding", "Binding setup is explicit local CLI/Admin work; MCP does not accept cache paths.", SafetyBackgroundJob},
 		{"repository_local_bootstrap", "repo", "InitLocalRepository", "Repository-local configuration/cache bootstrap is an explicit trusted CLI action, distinct from scope-only binding updates.", SafetyBackgroundJob},
 		{"repository_docs_registration", "repo-docs", "RepositoryDocs.RegisterSource/RebindSource", "Trusted Git worktree path selection is CLI-only; MCP source discovery returns opaque registered selectors, not equivalent setup authority.", SafetyBackgroundJob},

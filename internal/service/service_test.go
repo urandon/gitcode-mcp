@@ -6715,6 +6715,9 @@ func (f *brokenStore) GetSourceBodyWindow(ctx context.Context, repoID, id string
 	source.Body = source.Body[start:min(start+limit, len(source.Body))]
 	return source, nil
 }
+func (f *brokenStore) BackfillMentions(context.Context, string, int) (cache.MentionBackfillResult, error) {
+	return cache.MentionBackfillResult{}, nil
+}
 func (f *brokenStore) ListSources(context.Context, cache.SourceFilter) ([]cache.Source, error) {
 	out := make([]cache.Source, 0, len(f.sources))
 	for _, source := range f.sources {
