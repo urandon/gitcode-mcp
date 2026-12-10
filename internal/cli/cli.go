@@ -57,6 +57,7 @@ var commands = []string{
 	"sync",
 	"cache",
 	"cache-status",
+	"mentions-backfill",
 	"sync-status", "sync_status",
 	"export", "export-snapshot",
 	"diff", "diff-snapshot",
@@ -131,6 +132,7 @@ type queryService interface {
 	ListPRDiscussions(context.Context, service.PRDiscussionRequest) (service.PRDiscussionsResult, error)
 	ResetLiveCache(context.Context, service.ResetLiveCacheRequest) (service.ResetLiveCacheResult, error)
 	CacheStatus(context.Context, service.CacheStatusRequest) (service.CacheStatusResult, error)
+	BackfillMentions(context.Context, service.MentionBackfillRequest) (cache.MentionBackfillResult, error)
 	ExportSnapshot(context.Context, service.ExportSnapshotRequest) (service.ExportSnapshotResult, error)
 	DiffSnapshot(context.Context, service.DiffSnapshotRequest) (service.DiffSnapshotResult, error)
 	AddRepository(context.Context, service.AddRepositoryRequest) (service.RepositoryBinding, error)
@@ -959,6 +961,25 @@ func parseOptions(command string, args []string) (options, []string, error) {
 	})
 	if (command == "pr-discussions" || command == "pr-review-discussions") && opts.limitSet && opts.limit == 0 {
 		return opts, nil, service.ErrInvalidQuery{Field: "limit", Message: "limit must be between 1 and 100"}
+	}
+	if command == "mentions-backfill" {
+		invalid := ""
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "repo", "limit", "cache-path", "format", "offline", "fixture", "help", "h":
+			default:
+				invalid = f.Name
+			}
+		})
+		if invalid != "" || len(flags.Args()) != 0 {
+			return opts, nil, service.ErrInvalidQuery{Field: "mentions-backfill", Message: "use a local --repo and optional --limit, cache selection and output flags; no positional arguments"}
+		}
+		if !opts.helpRequested && strings.TrimSpace(opts.repo) == "" {
+			return opts, nil, service.ErrInvalidQuery{Field: "repo_id", Message: "repo_id is required"}
+		}
+		if opts.limitSet && (opts.limit < 1 || opts.limit > cache.MaxMentionBackfillLimit) {
+			return opts, nil, service.ErrInvalidQuery{Field: "limit", Message: fmt.Sprintf("limit must be between 1 and %d", cache.MaxMentionBackfillLimit)}
+		}
 	}
 	if (len(opts.filterLabels) > 0 || opts.labelsMatch != "" || opts.titleContains != "") && command != "list" && command != "search" && command != "search_sources" {
 		return opts, nil, service.ErrInvalidQuery{Field: "filters", Message: "metadata query filters are supported only by list/search"}
@@ -2854,6 +2875,12 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 			return writeError(stderr, opts.format, err)
 		}
 		return render(stdout, opts.format, result, renderCacheStatusText)
+	case "mentions-backfill":
+		result, err := svc.BackfillMentions(ctx, service.MentionBackfillRequest{RepoID: opts.repo, Limit: opts.limit})
+		if err != nil {
+			return writeError(stderr, opts.format, err)
+		}
+		return render(stdout, opts.format, result, renderMentionBackfillText)
 	case "sync-status", "sync_status":
 		id, _ := firstArg(args)
 		if id != "" {
@@ -4407,6 +4434,14 @@ func renderCacheStatusText(w io.Writer, result service.CacheStatusResult) {
 	fmt.Fprintf(w, "repo_id: %s\nwal_capable: %t\njournal_mode: %s\nrecords: %d\ncomments: %d\nidentity_aliases: %d\nsync_events: %d\naudit_rows: %d\nsnapshots: %d\nsnapshot_chunks: %d\nchunks: %d\nremote_revisions: %d\nrag_namespaces: %d\nrag_embeddings: %d\nrag_index_runs: %d\n", result.RepoID, result.WALCapable, result.JournalMode, result.Records, result.Comments, result.IdentityAliases, result.SyncEvents, result.AuditRows, result.Snapshots, result.SnapshotChunks, result.Chunks, result.RemoteRevisions, result.RAGNamespaces, result.RAGEmbeddings, result.RAGIndexRuns)
 }
 
+func renderMentionBackfillText(w io.Writer, result cache.MentionBackfillResult) {
+	fmt.Fprintf(w, "repo_id: %s\ncomplete: %t\nscanned: %d\nprocessed: %d\nlimited: %d\nscanned_total: %d\nlimited_total: %d\n",
+		result.RepoID, result.Complete, result.Scanned, result.Processed, result.Limited, result.ScannedTotal, result.LimitedTotal)
+	if !result.Complete {
+		fmt.Fprintln(w, "Repeat this command to resume the local backfill.")
+	}
+}
+
 func renderExportText(w io.Writer, result service.ExportSnapshotResult) {
 	if result.InlineContent != "" {
 		fmt.Fprint(w, result.InlineContent)
@@ -5859,6 +5894,11 @@ func printCommandHelp(command string, w io.Writer) {
 		fmt.Fprintln(w, "  --repo REPO       repository id")
 		fmt.Fprintln(w, "  --cache-path PATH cache database path")
 		fmt.Fprintln(w, "  --format FORMAT   output format (text, json)")
+	case "mentions-backfill":
+		fmt.Fprintln(w, "Usage: gitcode-mcp mentions-backfill --repo REPO [--limit N] [--format json]")
+		fmt.Fprintln(w, "Advance one local mention projection slice. Repeat until complete; no GitCode requests.")
+		fmt.Fprintf(w, "  --limit N         maximum scanned sources per slice (default %d, range 1..%d)\n", cache.DefaultMentionBackfillLimit, cache.MaxMentionBackfillLimit)
+		fmt.Fprintln(w, "  --cache-path PATH cache database path")
 	case "sync-status", "sync_status":
 		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO [ID] [--kind KIND] [--status STATUS] [--limit N] [--offset N] [--details]\n\n", command)
 		fmt.Fprintln(w, "Report sync freshness for cached sources.")

@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-const currentSchemaVersion = 21
+const currentSchemaVersion = 22
 const issueCommentSyncSchemaVersion = 16
 
 func CurrentSchemaVersion() int {
@@ -156,6 +156,7 @@ var migrations = []migration{
 	{version: 19, apply: applyRepositoryDocsIdentityMigration},
 	{version: 20, apply: applySyncCommitReceiptsMigration},
 	{version: 21, apply: applyMaintenanceLastSuccessMigration},
+	{version: 22, apply: applyMentionProjectionMigration},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, ftsAvailable bool) error {

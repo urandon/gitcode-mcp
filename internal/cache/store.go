@@ -191,10 +191,17 @@ func upsertSourceTx(ctx context.Context, tx *sql.Tx, source Source) error {
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
 	}
-	return execTx(ctx, tx, `INSERT INTO sources (repo_id, id, kind, path, title, body, status, labels, content_hash, provenance, created_at, updated_at)
+	if err := execTx(ctx, tx, `INSERT INTO sources (repo_id, id, kind, path, title, body, status, labels, content_hash, provenance, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(repo_id, id) DO UPDATE SET kind = excluded.kind, path = excluded.path, title = excluded.title, body = excluded.body, status = excluded.status, labels = excluded.labels, content_hash = excluded.content_hash, provenance = excluded.provenance, updated_at = excluded.updated_at`,
-		source.RepoID, source.ID, source.Kind, source.Path, source.Title, source.Body, source.Status, labels, source.ContentHash, string(source.Provenance), createdAt.Format(time.RFC3339Nano), updatedAt.Format(time.RFC3339Nano))
+		source.RepoID, source.ID, source.Kind, source.Path, source.Title, source.Body, source.Status, labels, source.ContentHash, string(source.Provenance), createdAt.Format(time.RFC3339Nano), updatedAt.Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	if !mentionSource(source.Kind) {
+		return nil
+	}
+	_, err = replaceSourceMentionsTx(ctx, tx, source.RepoID, source.ID, source.ContentHash, source.Body, int64(len(source.Body)))
+	return err
 }
 
 func upsertSearchProjectionTx(ctx context.Context, tx *sql.Tx, source Source, useFTS bool) error {

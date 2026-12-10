@@ -4,6 +4,7 @@ go 1.22
 
 require (
 	github.com/mattn/go-isatty v0.0.20
+	github.com/yuin/goldmark v1.8.7
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/sys v0.27.0
 	gopkg.in/yaml.v3 v3.0.1
