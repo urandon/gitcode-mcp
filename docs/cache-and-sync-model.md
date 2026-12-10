@@ -267,13 +267,18 @@ sync, not exact targets or daemon jobs:
   `other_http_attempts` includes details and wiki body reads. Each is observed
   by the adapter, including failures and retries that enter the transport, not
   an estimate of lower-level packet sends. Offline fixtures do not use HTTP.
-  `pages_listed` is traversal work (logical pages for wiki, for example), not
-  this attempt count.
+  `pages_listed` is traversal work, not this attempt count. Its unit varies by
+  collection: wiki uses logical pages, and parent-comment paths may count
+  selected cached parents rather than executed HTTP calls or comment rows.
 - For a bounded stop, `next_action` tells the caller to repeat the same
   selection with explicit bounds, starting from the head. It is not a cursor.
   For a failed, mixed, deferred, or interrupted traversal, inspect the stop
-  and failures before deciding to retry. If foreground sync was denied, ask
-  the operator; no receipt claims the denied invocation ran.
+  and failures before deciding to retry. Any error or resource failure takes
+  precedence over a previously reached bound. Error receipts retain observed
+  pages, records, result counts, and attempts. A CLI JSON error includes bounded
+  failure groups and, with `--details`, typed per-resource failures without raw
+  messages or endpoints. If foreground sync was denied, ask the operator; no
+  receipt claims the denied invocation ran.
 
 The MCP `sync_live` surface also exposes explicit `issue_comments` and
 `pr_comments` selectors. Its legacy `comments` selector resolves from the

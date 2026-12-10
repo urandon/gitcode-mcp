@@ -381,7 +381,11 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 			runBulk("pr_comments", s.svc.BulkSyncPRComments)
 		}
 	}
-	result.ForegroundWork = syncWork(&service.SyncResourcesResult{TraversalStatus: result.TraversalStatus, StopReason: result.StopReason})
+	result.ForegroundWork = syncWork(&service.SyncResourcesResult{
+		TraversalStatus: result.TraversalStatus, StopReason: result.StopReason,
+		PagesListed: result.PagesListed, RecordsListed: result.RecordsListed,
+		SuccessCount: result.SuccessCount, FailureCount: result.FailureCount,
+	}, errors.Join(syncErr, admissionErr))
 	if admissionErr != nil {
 		s.writeOperationalError(id, admissionErr, domainErrorContext{Operation: "sync_live", RepoID: a.RepoID, ForegroundWork: result.ForegroundWork})
 		return
@@ -393,7 +397,7 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 			result.Diagnostics = append(result.Diagnostics, syncLifecycleDiagnostic(syncErr, "partial_sync", "sync_live completed with a partial failure"))
 		}
 	}
-	text := fmt.Sprintf("fresh_count=%d collections=%s pages_listed=%d records_listed=%d\n%s", result.FreshCount, strings.Join(result.Collections, ","), result.PagesListed, result.RecordsListed, result.ForegroundWork.Text())
+	text := fmt.Sprintf("fresh_count=%d collections=%s\n%s", result.FreshCount, strings.Join(result.Collections, ","), result.ForegroundWork.Text())
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
 }
 

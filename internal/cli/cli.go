@@ -2847,7 +2847,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 					service.MergeSyncTraversal(result, nil, syncErr)
 				}
 				if result != nil {
-					result.ForegroundWork = syncWork(result)
+					result.ForegroundWork = syncWork(result, syncErr)
 				}
 				stopProgress()
 				return renderSyncResources(stdout, stderr, opts.format, opts.details, result, syncErr, plan, started)
@@ -4024,14 +4024,22 @@ func renderSyncResources(stdout, stderr io.Writer, format string, details bool, 
 				}
 			}
 			if result == nil || result.SuccessCount == 0 {
-				return writeCommandError(stderr, format, plan, partial, work)
+				failures := partial.Errors
+				if len(failures) == 0 && result != nil {
+					failures = result.Failures
+				}
+				return writeCommandErrorWithSyncFailure(stderr, format, plan, partial, work, failures, details)
 			}
 			if format != "json" && details && canonicalFailureClass != "" {
 				fmt.Fprintf(stderr, "failure_class: %s\n", canonicalFailureClass)
 			}
 			return 1
 		}
-		return writeCommandError(stderr, format, plan, syncErr, work)
+		var failures []service.ResourceError
+		if result != nil {
+			failures = result.Failures
+		}
+		return writeCommandErrorWithSyncFailure(stderr, format, plan, syncErr, work, failures, details)
 	}
 	if result != nil {
 		if format == "json" {
@@ -4132,6 +4140,10 @@ func syncResourcesSummary(result *service.SyncResourcesResult, partial *service.
 }
 
 func syncFailureGroups(failures []service.ResourceError) []syncFailureGroupSummary {
+	return groupSyncFailures(failures, true)
+}
+
+func groupSyncFailures(failures []service.ResourceError, includeEndpoint bool) []syncFailureGroupSummary {
 	if len(failures) == 0 {
 		return nil
 	}
@@ -4147,7 +4159,10 @@ func syncFailureGroups(failures []service.ResourceError) []syncFailureGroupSumma
 		if remoteType == "" {
 			remoteType = "unknown"
 		}
-		key := failureKey{remoteType: remoteType, failureClass: failure.FailureClass, endpoint: failure.Endpoint, statusCode: failure.StatusCode}
+		key := failureKey{remoteType: remoteType, failureClass: failure.FailureClass, statusCode: failure.StatusCode}
+		if includeEndpoint {
+			key.endpoint = failure.Endpoint
+		}
 		counts[key]++
 	}
 	keys := make([]failureKey, 0, len(counts))
@@ -4171,6 +4186,35 @@ func syncFailureGroups(failures []service.ResourceError) []syncFailureGroupSumma
 		out = append(out, syncFailureGroupSummary{RemoteType: key.remoteType, FailureClass: key.failureClass, Endpoint: key.endpoint, StatusCode: key.statusCode, Count: counts[key]})
 	}
 	return out
+}
+
+// Keep the error a single machine-readable object, even when no records
+// succeeded. Report bounded typed metadata without raw provider messages.
+func addForegroundSyncFailures(payload map[string]any, failures []service.ResourceError, details bool) {
+	const maxFailureEntries = 20
+	if groups := groupSyncFailures(failures, false); len(groups) > 0 {
+		payload["failure_groups"] = groups[:min(len(groups), maxFailureEntries)]
+		if omitted := len(groups) - maxFailureEntries; omitted > 0 {
+			payload["failure_groups_omitted"] = omitted
+		}
+	}
+	if !details || len(failures) == 0 {
+		return
+	}
+	type failureDetail struct {
+		SourceID     string `json:"source_id"`
+		RemoteType   string `json:"remote_type"`
+		FailureClass string `json:"failure_class,omitempty"`
+		StatusCode   int    `json:"status_code,omitempty"`
+	}
+	safe := make([]failureDetail, 0, min(len(failures), maxFailureEntries))
+	for _, failure := range failures[:min(len(failures), maxFailureEntries)] {
+		safe = append(safe, failureDetail{failure.SourceID, failure.RemoteType, failure.FailureClass, failure.StatusCode})
+	}
+	payload["failure_details"] = safe
+	if omitted := len(failures) - len(safe); omitted > 0 {
+		payload["failure_details_omitted"] = omitted
+	}
 }
 
 func renderSyncResourcesSummaryText(w io.Writer, summary syncResourcesCompactSummary) {
@@ -4667,7 +4711,11 @@ func writeError(stderr io.Writer, format string, err error) int {
 	return writeCommandError(stderr, format, startupPlan{}, err)
 }
 
-func writeCommandError(stderr io.Writer, format string, plan startupPlan, err error, syncWork ...*service.ForegroundSyncWork) int {
+func writeCommandError(stderr io.Writer, format string, plan startupPlan, err error) int {
+	return writeCommandErrorWithSyncFailure(stderr, format, plan, err, nil, nil, false)
+}
+
+func writeCommandErrorWithSyncFailure(stderr io.Writer, format string, plan startupPlan, err error, work *service.ForegroundSyncWork, failures []service.ResourceError, details bool) int {
 	code := exitCode(err)
 	failureClass := failureClass(err)
 	publicErr := err
@@ -4692,8 +4740,9 @@ func writeCommandError(stderr io.Writer, format string, plan startupPlan, err er
 	}
 	if format == "json" {
 		payload := map[string]any{"error": message, "exit_code": code, "failure_class": failureClass}
-		if len(syncWork) > 0 && syncWork[0] != nil {
-			payload["foreground_work"] = syncWork[0]
+		if work != nil {
+			payload["foreground_work"] = work
+			addForegroundSyncFailures(payload, failures, details)
 		}
 		if readback := gitcode.IssueReadbackFromError(err); readback != nil {
 			payload["issue_readback"] = readback
@@ -4719,9 +4768,7 @@ func writeCommandError(stderr io.Writer, format string, plan startupPlan, err er
 		return code
 	}
 	fmt.Fprintln(stderr, message)
-	if len(syncWork) > 0 {
-		renderForegroundSyncWork(stderr, syncWork[0])
-	}
+	renderForegroundSyncWork(stderr, work)
 	if readback := gitcode.IssueReadbackFromError(err); readback != nil {
 		fmt.Fprintf(stderr, "issue_readback: state=%s milestone_present=%t milestone_matches=%t\n", readback.State, readback.MilestonePresent, readback.MilestoneMatches)
 	}

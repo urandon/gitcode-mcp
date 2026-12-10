@@ -56,10 +56,14 @@ type ForegroundSyncWork struct {
 	StopReason       string   `json:"stop_reason,omitempty"`
 	NextAction       string   `json:"next_action,omitempty"`
 	Collections      []string `json:"collections"`
+	PagesListed      int      `json:"pages_listed"`
+	RecordsListed    int      `json:"records_listed"`
+	SuccessCount     int      `json:"success_count"`
+	FailureCount     int      `json:"failure_count"`
 	diagnostics.ForegroundHTTPCounts
 }
 
-func CollectForegroundSyncWork(ctx context.Context, req BulkSyncRequest, collections []string) (context.Context, func(*SyncResourcesResult) *ForegroundSyncWork) {
+func CollectForegroundSyncWork(ctx context.Context, req BulkSyncRequest, collections []string) (context.Context, func(*SyncResourcesResult, error) *ForegroundSyncWork) {
 	ctx, witness := diagnostics.WithForegroundHTTPWitness(ctx)
 	work := ForegroundSyncWork{Mode: "explicit_bounds", PerPage: req.PerPage, CoverageScope: "selected_traversal", Collections: append([]string{}, collections...)}
 	if bounds := req.Bounds; bounds != nil {
@@ -68,11 +72,13 @@ func CollectForegroundSyncWork(ctx context.Context, req BulkSyncRequest, collect
 			work.Mode = "preview"
 		}
 	}
-	return ctx, func(result *SyncResourcesResult) *ForegroundSyncWork {
+	return ctx, func(result *SyncResourcesResult, syncErr error) *ForegroundSyncWork {
 		out := work
 		out.ForegroundHTTPCounts = witness.Counts()
 		if result != nil {
 			out.TraversalStatus, out.StopReason = result.TraversalStatus, result.StopReason
+			out.PagesListed, out.RecordsListed = result.PagesListed, result.RecordsListed
+			out.SuccessCount, out.FailureCount = result.SuccessCount, max(result.FailureCount, len(result.Failures))
 			switch result.TraversalStatus {
 			case "bounded":
 				out.NextAction = "restart_same_selection_from_head_with_explicit_bounds"
@@ -80,6 +86,14 @@ func CollectForegroundSyncWork(ctx context.Context, req BulkSyncRequest, collect
 			default:
 				out.NextAction = "inspect_stop_and_failures_before_retry"
 			}
+		}
+		var partial *PartialSyncError
+		if errors.As(syncErr, &partial) && partial != nil {
+			out.SuccessCount = max(out.SuccessCount, partial.SuccessCount)
+			out.FailureCount = max(out.FailureCount, partial.FailureCount, len(partial.Errors))
+		}
+		if syncErr != nil || out.FailureCount > 0 {
+			out.NextAction = "inspect_stop_and_failures_before_retry"
 		}
 		return &out
 	}
@@ -89,8 +103,8 @@ func (w *ForegroundSyncWork) Text() string {
 	if w == nil {
 		return ""
 	}
-	text := fmt.Sprintf("sync_work=%s per_page=%d max_pages=%d max_records=%d list_http_attempts=%d parent_comments_http_attempts=%d other_http_attempts=%d coverage_scope=%s",
-		w.Mode, w.PerPage, w.MaxPages, w.MaxRecords, w.ListHTTPAttempts, w.ParentCommentsHTTPAttempts, w.OtherHTTPAttempts, w.CoverageScope)
+	text := fmt.Sprintf("sync_work=%s per_page=%d max_pages=%d max_records=%d list_http_attempts=%d parent_comments_http_attempts=%d other_http_attempts=%d pages_listed=%d records_listed=%d success_count=%d failure_count=%d coverage_scope=%s",
+		w.Mode, w.PerPage, w.MaxPages, w.MaxRecords, w.ListHTTPAttempts, w.ParentCommentsHTTPAttempts, w.OtherHTTPAttempts, w.PagesListed, w.RecordsListed, w.SuccessCount, w.FailureCount, w.CoverageScope)
 	if w.IssuePRListPages > 0 {
 		text += fmt.Sprintf(" issue_pr_list_page_limit=%d", w.IssuePRListPages)
 	}

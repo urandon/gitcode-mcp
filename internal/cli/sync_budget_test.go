@@ -142,7 +142,7 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 						t.Fatalf("%s calls=%d pages=%d coverage=%s", step.name, len(requests)-before, result.PagesListed, result.TraversalStatus)
 					}
 					work := result.ForegroundWork
-					if work == nil || work.ListHTTPAttempts != uint64(step.calls) || work.ParentCommentsHTTPAttempts != 0 || work.OtherHTTPAttempts != 0 || work.PerPage != 100 || work.CoverageScope != "selected_traversal" || len(work.Collections) != 1 || work.Collections[0] != collection {
+					if work == nil || work.ListHTTPAttempts != uint64(step.calls) || work.ParentCommentsHTTPAttempts != 0 || work.OtherHTTPAttempts != 0 || work.PerPage != 100 || work.CoverageScope != "selected_traversal" || len(work.Collections) != 1 || work.Collections[0] != collection || work.PagesListed != result.PagesListed || work.RecordsListed != result.RecordsListed {
 						t.Fatalf("foreground receipt did not match observed list work: %+v", work)
 					}
 					if !step.expand && (work.Mode != "preview" || work.MaxPages != 1 || work.IssuePRListPages != 1 || work.NextAction != "restart_same_selection_from_head_with_explicit_bounds") {
@@ -200,13 +200,41 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					raw, exit = parityCLI(t, svc, args)
 					var failed struct {
 						ForegroundWork *service.ForegroundSyncWork `json:"foreground_work"`
+						FailureGroups  []struct {
+							StatusCode int `json:"status_code"`
+							Count      int `json:"count"`
+						} `json:"failure_groups"`
+						FailureDetails []struct {
+							SourceID string `json:"source_id"`
+						} `json:"failure_details"`
 					}
-					if exit == 0 || json.Unmarshal(raw, &failed) != nil || failed.ForegroundWork == nil || failed.ForegroundWork.ListHTTPAttempts != 1 || failed.ForegroundWork.TraversalStatus != "partial" {
+					if exit == 0 || json.Unmarshal(raw, &failed) != nil || failed.ForegroundWork == nil || failed.ForegroundWork.ListHTTPAttempts != 1 || failed.ForegroundWork.TraversalStatus != "partial" || failed.ForegroundWork.FailureCount != 1 || failed.ForegroundWork.PagesListed != 0 || len(failed.FailureGroups) != 1 || failed.FailureGroups[0].Count != 1 || failed.FailureGroups[0].StatusCode != http.StatusForbidden || len(failed.FailureDetails) != 1 || failed.FailureDetails[0].SourceID == "" {
 						t.Fatal("total CLI failure did not emit a machine-readable attempted-work receipt")
 					}
 				}
 			})
 		}
+	}
+}
+
+func TestForegroundSyncErrorDetailsAreBoundedAndDoNotIncludeProviderText(t *testing.T) {
+	failures := make([]service.ResourceError, 21)
+	for i := range failures {
+		failures[i] = service.ResourceError{SourceID: "ISSUE-42", RemoteType: "issue", FailureClass: "failure", Endpoint: "fixture-endpoint", Message: "fixture-provider-message"}
+	}
+	payload := map[string]any{}
+	addForegroundSyncFailures(payload, failures, true)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Groups  []syncFailureGroupSummary `json:"failure_groups"`
+		Details []json.RawMessage         `json:"failure_details"`
+		Omitted int                       `json:"failure_details_omitted"`
+	}
+	if json.Unmarshal(data, &result) != nil || len(result.Groups) != 1 || result.Groups[0].Count != 21 || len(result.Details) != 20 || result.Omitted != 1 || strings.Contains(string(data), "fixture-endpoint") || strings.Contains(string(data), "fixture-provider-message") {
+		t.Fatal("total-failure receipt dropped aggregate evidence or leaked unrestricted provider detail")
 	}
 }
 
