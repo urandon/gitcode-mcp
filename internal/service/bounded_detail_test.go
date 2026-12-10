@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +145,30 @@ func TestBoundedSourceExactJSONByteBudget(t *testing.T) {
 	}
 }
 
+func TestBoundedSourceRejectsMalformedCachedBytesBeforeReturningDeadOffset(t *testing.T) {
+	ctx := context.Background()
+	store := detailStore(t)
+	source := cache.Source{RepoID: detailRepo, ID: "WIKI-BYTES", Kind: "wiki", Path: "wiki/bytes.md", Body: strings.Repeat("x", 2048)}
+	if err := store.UpsertSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	svc := boundedFixtureService(store)
+	req := GetSourceRequest{RepoID: detailRepo, ID: source.ID, View: CachedReadBounded, MaxBytes: MinDetailBytes}
+	first, err := svc.GetSource(ctx, req)
+	if err != nil || first.BodyPage == nil || first.BodyPage.NextBodyOffset == nil {
+		t.Fatalf("fixture must initially have a continuation: %v", err)
+	}
+	cut := *first.BodyPage.NextBodyOffset
+	source.Body = source.Body[:cut] + "\x80" + source.Body[cut+1:]
+	if err := store.UpsertSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	var invalid ErrCachedBodyEncoding
+	if got, err := svc.GetSource(ctx, req); !errors.As(err, &invalid) || got.BodyPage != nil {
+		t.Fatalf("malformed byte at cut %d must be reported before issuing an offset: %v", cut, err)
+	}
+}
+
 func TestBoundedPRDiscussionPagesWithoutBodyHydration(t *testing.T) {
 	ctx := context.Background()
 	store := detailStore(t)
@@ -202,7 +228,7 @@ func TestBoundedPRDiscussionPagesWithoutBodyHydration(t *testing.T) {
 		t.Helper()
 		for _, thread := range p.Discussions {
 			for _, note := range thread.Comments {
-				if note.Body != "" || seen[note.SourceID] {
+				if note.Body != "" || note.BodyUnavailable || seen[note.SourceID] {
 					t.Fatalf("duplicate or hydrated comment %s", note.SourceID)
 				}
 				seen[note.SourceID] = true
@@ -258,7 +284,8 @@ func TestBoundedPRDiscussionExactBudgetAndOversizeMetadata(t *testing.T) {
 		}
 	}
 	svc := boundedFixtureService(store)
-	// Fix the generated_at representation across the byte comparison.
+	// Change the variable-width timestamp precision later without changing
+	// the cache; a budget at the exact boundary must still fit.
 	svc.now = func() time.Time { return time.Unix(1, 0).UTC() }
 	req := PRDiscussionRequest{RepoID: detailRepo, Number: 9, View: CachedReadBounded}
 	both, err := svc.ListPRDiscussions(ctx, req)
@@ -266,6 +293,7 @@ func TestBoundedPRDiscussionExactBudgetAndOversizeMetadata(t *testing.T) {
 		t.Fatalf("default escaped metadata page: %v", err)
 	}
 	req.MaxBytes = jsonSize(t, both)
+	svc.now = func() time.Time { return time.Unix(1, 123456781).UTC() }
 	exact, err := svc.ListPRDiscussions(ctx, req)
 	if err != nil || exact.HasMore || len(exact.Discussions) != 2 {
 		t.Fatalf("both comments must fit exact byte budget: %v", err)
@@ -279,5 +307,52 @@ func TestBoundedPRDiscussionExactBudgetAndOversizeMetadata(t *testing.T) {
 	var invalid ErrInvalidQuery
 	if _, err := svc.ListPRDiscussions(ctx, req); !errors.As(err, &invalid) || invalid.Field != "max_bytes" {
 		t.Fatalf("irreducible row must fail explicitly, not loop or skip: %v", err)
+	}
+}
+
+func TestBoundedPRRetainsOrphanMetadataAndMarksBodyUnavailable(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "cache.db")
+	store, err := cache.NewSQLiteStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.AddRepository(ctx, cache.RepositoryBinding{RepoID: detailRepo, Owner: "example", Name: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	const sourceID = "PRCOMMENT-9-1"
+	if err := store.UpsertSource(ctx, cache.Source{RepoID: detailRepo, ID: sourceID, Kind: "pr_comment", Path: sourceID + ".md"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertPRReviewComment(ctx, cache.PRReviewComment{RepoID: detailRepo, PRNumber: 9, CommentID: "1", DiscussionID: "D9", ReviewKind: "inline", SourceID: sourceID}); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce a legacy disk cache with foreign keys disabled on the
+	// writing connection: deleting the source leaves review metadata.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM sources WHERE repo_id = ? AND id = ?`, detailRepo, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	svc := boundedFixtureService(store)
+	page, err := svc.ListPRDiscussions(ctx, PRDiscussionRequest{RepoID: detailRepo, Number: 9, View: CachedReadBounded})
+	if err != nil || len(page.Discussions) != 1 || len(page.Discussions[0].Comments) != 1 {
+		t.Fatalf("cached thread metadata must remain readable: %v", err)
+	}
+	thread := page.Discussions[0]
+	if !thread.Comments[0].BodyUnavailable || thread.RootCommentID != "1" || thread.ReplyDiscussionID != "D9" || !strings.Contains(page.BoundedText(), "body_unavailable=true") {
+		t.Fatal("orphaned review metadata must not advertise an available body")
+	}
+	var missing ErrNotFound
+	if _, err := svc.GetSource(ctx, GetSourceRequest{RepoID: detailRepo, ID: sourceID, View: CachedReadBounded}); !errors.As(err, &missing) {
+		t.Fatalf("expected the old body to be missing: %v", err)
 	}
 }

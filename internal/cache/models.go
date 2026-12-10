@@ -176,6 +176,7 @@ type PRReviewComment struct {
 	ParentID         string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	SourceMissing    bool
 }
 
 type PRReviewDiscussion struct {
@@ -753,9 +754,10 @@ type SourceGraph struct {
 }
 
 type PRReviewCommentFilter struct {
-	RepoID   string
-	PRNumber int
-	SourceID string
+	RepoID                  string
+	PRNumber                int
+	SourceID                string
+	CheckSourceAvailability bool
 }
 
 type PRReviewDiscussionFilter struct {

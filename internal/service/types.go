@@ -1228,6 +1228,7 @@ type PRReviewComment struct {
 	DiscussionID     string             `json:"discussion_id,omitempty"`
 	Kind             string             `json:"kind"`
 	Body             string             `json:"body"`
+	BodyUnavailable  bool               `json:"body_unavailable,omitempty"`
 	Author           string             `json:"author"`
 	Path             string             `json:"path,omitempty"`
 	Line             int                `json:"line,omitempty"`

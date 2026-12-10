@@ -65,6 +65,13 @@ func (p SourceBodyPage) Text() string {
 	return line + "\n"
 }
 
+type ErrCachedBodyEncoding struct{}
+
+func (ErrCachedBodyEncoding) DiagnosticCode() string { return "cached_body_invalid_utf8" }
+func (ErrCachedBodyEncoding) Error() string {
+	return "cached body contains invalid UTF-8; view=full is available for legacy rendering, or re-ingest corrected content"
+}
+
 func (s *Service) getBoundedSource(ctx context.Context, repoID string, req GetSourceRequest, budget int) (SourceRecord, error) {
 	if req.BodyOffset < 0 || req.BodyOffset > math.MaxInt-budget-utf8.UTFMax {
 		return SourceRecord{}, ErrInvalidQuery{Field: "body_offset", Message: "body_offset must be non-negative and leave room for the byte budget"}
@@ -91,6 +98,21 @@ func (s *Service) getBoundedSource(ctx context.Context, repoID string, req GetSo
 	if req.BodyOffset > 0 && len(body) > 0 && !utf8.RuneStart(body[0]) {
 		return SourceRecord{}, ErrInvalidQuery{Field: "body_offset", Message: "use next_body_offset from a prior page to start on a UTF-8 boundary"}
 	}
+	// Validate the bytes that a page can consume and the rune at any possible
+	// continuation. Legacy cache rows may contain raw non-UTF-8 wiki bytes.
+	// Do not return an offset to a malformed continuation byte. The SQL
+	// lookahead gives enough bytes for a whole rune starting at the budget.
+	ends := []int{0}
+	for i := 0; i < len(body) && i <= budget; {
+		r, size := utf8.DecodeRuneInString(body[i:])
+		if r == utf8.RuneError && size == 1 {
+			return SourceRecord{}, ErrCachedBodyEncoding{}
+		}
+		i += size
+		if i < len(body) && i <= budget {
+			ends = append(ends, i)
+		}
+	}
 	source.Body = ""
 	record := sourceRecord(source, nil, nil)
 	setBody := func(n int) {
@@ -109,16 +131,6 @@ func (s *Service) getBoundedSource(ctx context.Context, repoID string, req GetSo
 		}
 	}
 	// In the partial case the JSON size is monotonic at rune boundaries.
-	// Bound both the SQL read and the number of bytes processed here.
-	ends := []int{0}
-	for i := 0; i < len(body); {
-		_, size := utf8.DecodeRuneInString(body[i:])
-		i += size
-		if i >= len(body) || i > budget {
-			break
-		}
-		ends = append(ends, i)
-	}
 	lo, hi := 0, len(ends)
 	for lo+1 < hi {
 		mid := lo + (hi-lo)/2
@@ -236,7 +248,11 @@ func (p PRDiscussionsResult) BoundedText() string {
 		}
 		out.WriteByte('\n')
 		for _, comment := range thread.Comments {
-			fmt.Fprintf(&out, "  source_id=%q comment_id=%q parent_id=%q\n", comment.SourceID, comment.ID, comment.ParentID)
+			fmt.Fprintf(&out, "  source_id=%q comment_id=%q parent_id=%q", comment.SourceID, comment.ID, comment.ParentID)
+			if comment.BodyUnavailable {
+				out.WriteString(" body_unavailable=true")
+			}
+			out.WriteByte('\n')
 		}
 	}
 	out.WriteString(p.SourcePageContinuation.Text())

@@ -3509,7 +3509,7 @@ func (s *Service) ListPRDiscussions(ctx context.Context, req PRDiscussionRequest
 	if err != nil {
 		return PRDiscussionsResult{}, err
 	}
-	metadata, err := s.store.ListPRReviewComments(ctx, cache.PRReviewCommentFilter{RepoID: repoID, PRNumber: req.Number})
+	metadata, err := s.store.ListPRReviewComments(ctx, cache.PRReviewCommentFilter{RepoID: repoID, PRNumber: req.Number, CheckSourceAvailability: budget > 0})
 	if err != nil {
 		return PRDiscussionsResult{}, normalizeError(err, "pr_review_comments", repoID)
 	}
@@ -3612,6 +3612,9 @@ func (s *Service) ListPRDiscussions(ctx context.Context, req PRDiscussionRequest
 		result.Discussions = filtered
 	}
 	if budget > 0 {
+		// RFC3339Nano drops trailing fractional zeros; varying timestamp
+		// width must not shift page boundaries in an unchanged cache.
+		result.GeneratedAt = result.GeneratedAt.Truncate(time.Second)
 		return pagePRDiscussions(result, req.Offset, req.Limit, budget)
 	}
 	return result, nil
@@ -5569,6 +5572,7 @@ func prReviewCommentFromCache(meta cache.PRReviewComment, source cache.Source) P
 		DiscussionID:     meta.DiscussionID,
 		Kind:             kind,
 		Body:             source.Body,
+		BodyUnavailable:  meta.SourceMissing,
 		Author:           meta.Author,
 		Path:             meta.Path,
 		Line:             meta.Line,

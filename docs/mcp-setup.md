@@ -138,7 +138,9 @@ returns an explicit error. Raise the budget or deliberately use the legacy view.
   `body_page.has_more` is true, call again with the same ID and
   `body_offset: <body_page.next_body_offset>` (`--body-offset` in CLI).
   Concatenate the structured `body` values directly. Offsets count bytes in
-  the cached body, not code points or bytes in the escaped JSON.
+  the cached body, not code points or bytes in the escaped JSON. A window
+  containing malformed UTF-8 returns `cached_body_invalid_utf8`, not an
+  unusable continuation. The legacy view still uses normal JSON rendering.
 - **Read PR discussion metadata:** pass `repo_id` and the PR `number`;
   `limit` counts comments across grouped threads (default 20, range 1–100).
   With the same `unresolved_only` filter, pass the returned `next_offset` as
@@ -148,7 +150,9 @@ returns an explicit error. Raise the budget or deliberately use the legacy view.
   `root_comment_id` is available on later fragments when the cached group
   has one parentless comment; it is not guessed for ambiguous groups.
   `bodies_omitted` means read each needed comment with `get_source` using its
-  `source_id`, not its provider `id`.
+  `source_id`, not its provider `id`. If an older cache retains metadata but
+  has lost the source row, `body_unavailable` marks the comment; its ID and
+  thread context remain visible without advertising a usable body.
 
 Both continuations are for an unchanged cache, not snapshot cursors or proof
 of live completeness. Discussion grouping reads metadata for the selected PR
