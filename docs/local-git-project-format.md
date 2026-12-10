@@ -344,6 +344,13 @@ deployment claim. Startup and the G4 operations resolve no credentials, construc
 no GitCode/embedding providers, initialize no cache and start no daemon. G5's
 explicit optional embedding operations below remain separate from that default.
 
+If a valid read returns `service_unavailable`, check
+`gitcode-mcp service status` using the same trusted configuration. Ask the
+operator to start the strict-local host explicitly with `gitcode-mcp service run`,
+then retry only the read. `local_git_unknown_project` means the daemon answered
+but did not recognize the selector; check its configured project list instead
+of restarting it. Read recovery never falls back to GitCode or replays a write.
+
 CLI defaults to structured JSON. Results carry entity metadata/body and exact
 commit/blob/Git-tree citations; writes also carry `replayed`. Missing cache data
 does not affect these operations. Replaying the same key/intent after later

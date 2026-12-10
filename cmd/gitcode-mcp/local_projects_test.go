@@ -228,9 +228,26 @@ func TestLocalProjectCLIAndMCPRealGitVerticalSlice(t *testing.T) {
 	}
 	localProjectMCP(t, src, "tools/call", projectTool("local_project_list", map[string]any{"project": "lab", "kind": "comment", "limit": 8}), "")
 	stop()
-	localProjectCLI(t, src, "local_git_unavailable", "status")
+	localProjectCLI(t, src, "service_unavailable", "status")
+	unavailable := callReadRecoveryMCP(t, src, "local_project_status", map[string]any{})
+	if unavailable.Error.Data.Code != "service_unavailable" || unavailable.Error.Data.Operation != "local_project_status" || !strings.Contains(unavailable.Error.Message, "gitcode-mcp service run") || strings.Contains(unavailable.Error.Message, "local_project_status") || strings.Contains(unavailable.Error.Message, "mutation") {
+		t.Fatal("strict-local status recovery is not actionable for a text-only reader")
+	}
+	var missingOut, missingErr bytes.Buffer
+	if code := run([]string{"project", "get", "--project", "lab", "--kind", "issue", "--id", "ISSUE-1", "--format", "text"}, strings.NewReader(""), &missingOut, &missingErr, src); code == 0 || missingOut.Len() > 0 || !strings.Contains(missingErr.String(), "service_unavailable") || !strings.Contains(missingErr.String(), "gitcode-mcp service run") || strings.Contains(missingErr.String(), "mutation") {
+		t.Fatal("strict-local CLI text has no actionable read recovery")
+	}
+	malformed := callReadRecoveryMCP(t, src, "local_project_get", map[string]any{"project": "/not-a-selector", "kind": "issue", "id": "ISSUE-1"})
+	if malformed.Error.Data.Code != "local_git_invalid_argument" || strings.Contains(malformed.Error.Message, "/not-a-selector") {
+		t.Fatal("malformed project selector was routed into the absent daemon")
+	}
 	_, stop = startLocalProjectDaemon(t, src)
 	defer stop()
+	unknown := callReadRecoveryMCP(t, src, "local_project_get", map[string]any{"project": "absent", "kind": "issue", "id": "ISSUE-1"})
+	if unknown.Error.Data.Code != "local_git_unknown_project" || strings.Contains(unknown.Error.Data.Remediation, "service run") || strings.Contains(unknown.Error.Data.Remediation, "mutation") {
+		t.Fatal("unknown project on a working daemon was reported as an outage or write")
+	}
+	localProjectCLI(t, src, "local_git_unknown_project", "get", "--project", "absent", "--kind", "issue", "--id", "ISSUE-1")
 	var replay localgit.MutationResult
 	json.Unmarshal(localProjectCLI(t, src, "", createArgs...), &replay)
 	if !replay.Replayed || replay.Entity.Citation != created.Entity.Citation || replay.Entity.Body != created.Entity.Body {

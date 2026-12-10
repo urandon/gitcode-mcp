@@ -49,6 +49,11 @@ func TestAdminRepositoryDocsSearchUsesPrivateRegistrationAuthority(t *testing.T)
 	}
 	entry = registeredEntry
 	controls := NewAdminControlManager(manager, maintenance, jobs, NewAdminControlReceiptManager(""))
+	_, err = controls.SearchRepositoryDocs(ctx, adminhttp.RepositoryDocsSearchRequest{RegistrationID: "absent", Query: "private registration", Mode: "fulltext"})
+	var control adminhttp.ControlError
+	if !errors.As(err, &control) || control.Code != "repository_docs_registration_not_found" || strings.Contains(control.Remediation, "render a new plan") || strings.Contains(control.Remediation, "service start") {
+		t.Fatal("reachable Admin returned write or outage remediation for an absent registration")
+	}
 	planned, err := controls.PlanRepositoryDocs(ctx, adminhttp.RepositoryDocsPlanRequest{RegistrationID: entry.RegistrationID, Revision: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +155,25 @@ func TestRPCRepositoryDocsRegistrationAllowsFullTextWithoutEmbeddingProvider(t *
 	maintenance := NewMaintenanceManager(manager, jobs, filepath.Join(dir, "managed-caches.json"))
 	server := RPCServer{Manager: manager, Jobs: jobs, Maintenance: maintenance}
 	request := RegisterRepositoryDocsSourceRequest{RepoID: "legacy/repo", RepositoryPath: repositoryPath, CachePath: cachePath}
+	ipcCtx, stopIPC := context.WithCancel(ctx)
+	ipcAddress := "docs-recovery-" + t.Name()
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() { done <- serveMemoryRPC(ipcCtx, ipcAddress, server, func() { close(ready) }) }()
+	<-ready
+	t.Cleanup(func() {
+		stopIPC()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Error("fixture daemon did not cleanly stop")
+		}
+	})
+	client := &RPCClient{Network: "mem", Address: ipcAddress}
+	read := RepositoryDocsQueryRequest{RepoID: "legacy/repo", CachePath: cachePath, Query: "without embeddings", Mode: repositorydocs.SearchModeFullText}
+	var result repositorydocs.SearchResult
+	readErr := client.Call(ctx, "RepositoryDocs.Search", read, &result)
+	diagnostic, ok := DescribeDaemonRead("RepositoryDocs.Search", readErr)
+	if !ok || diagnostic.Code != "repository_docs_registration_not_found" || strings.Contains(diagnostic.Remediation, "service start") {
+		t.Fatal("missing registration on a reachable daemon was not distinguished from a daemon outage")
+	}
 	params, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
@@ -189,12 +213,15 @@ func TestRPCRepositoryDocsRegistrationAllowsFullTextWithoutEmbeddingProvider(t *
 	if len(jobs.List()) != 0 {
 		t.Fatal("local-only source registration must not enqueue work")
 	}
-	result, err := server.repositoryDocsSearch(ctx, RepositoryDocsQueryRequest{RepoID: "legacy/repo", CachePath: cachePath, Query: "without embeddings", Mode: repositorydocs.SearchModeFullText})
-	if err != nil {
+	if err := client.Call(ctx, "RepositoryDocs.Search", read, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.RepoID != "owner/repo" || result.EffectiveMode != repositorydocs.SearchModeFullText || len(result.Hits) != 1 {
 		t.Fatalf("fulltext result=%+v", result)
+	}
+	citation := result.Hits[0].Citation
+	if citation.Authority != "git" || citation.CommitOID == "" || citation.CommitOID != result.EffectiveRevision || citation.BlobOID == "" || citation.RawSliceDigest == "" {
+		t.Fatal("working documentation IPC lost its committed citation")
 	}
 	_, err = server.repositoryDocsSourceForRequest(ctx, "owner/repo", cachePath, RepositoryDocsSourceSelector{RegistrationID: entry.RegistrationID})
 	var incomplete RepositoryDocsSourceUnavailableError

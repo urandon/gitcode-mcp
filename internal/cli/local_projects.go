@@ -18,18 +18,28 @@ import (
 )
 
 func executeProjectCommand(ctx context.Context, args []string, stdout, stderr io.Writer, deps localCommandDeps) int {
-	writeError := writeLocalProjectError
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(stdout, "project init|register|status|get|list|history|mutate|search|index|export|restore --project SELECTOR [--format json]\nSetup: --project-id ID --storage-ref REF --confirm; global YAML only. Mutate: --operation OP --write-mode local --idempotency-key KEY --expected-head OID or --expected-revision OID. Search: --query TEXT [--mode fulltext|hybrid]; index: --write-mode local [--max-chunks 64]. Backup: --bundle FILE --confirm; restore also requires new storage/selector, exact project-id/ref/expected-head and inactive daemon. Private Git bundles, no overwrite. No implicit daemon start.")
+		return 0
+	}
+	verb := args[0]
+	readMethod := ""
+	switch verb {
+	case "status", "get", "list", "history", "search":
+		readMethod = "LocalProjects." + strings.ToUpper(verb[:1]) + verb[1:]
+	}
+	writeError := func(w io.Writer, format string, err error) int {
+		if code, ok := writeDaemonReadError(w, format, readMethod, err); ok {
+			return code
+		}
+		return writeLocalProjectError(w, format, err)
+	}
 	invalid := func() error { return &localgit.Error{Code: "invalid_argument", Field: "command"} }
 	for _, arg := range args {
 		if !utf8.ValidString(arg) {
 			return writeError(stderr, "json", invalid())
 		}
 	}
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "project init|register|status|get|list|history|mutate|search|index|export|restore --project SELECTOR [--format json]\nSetup: --project-id ID --storage-ref REF --confirm; global YAML only. Mutate: --operation OP --write-mode local --idempotency-key KEY --expected-head OID or --expected-revision OID. Search: --query TEXT [--mode fulltext|hybrid]; index: --write-mode local [--max-chunks 64]. Backup: --bundle FILE --confirm; restore also requires new storage/selector, exact project-id/ref/expected-head and inactive daemon. Private Git bundles, no overwrite. No implicit daemon start.")
-		return 0
-	}
-	verb := args[0]
 	fs := flag.NewFlagSet("project", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var q service.LocalProjectQuery
@@ -148,6 +158,9 @@ func executeProjectCommand(ctx context.Context, args []string, stdout, stderr io
 	if bad || (q.Project == "" && verb != "status") {
 		return writeError(stderr, format, invalid())
 	}
+	if readMethod != "" && (verb == "status" && q.Project != "" || verb != "status" && !config.ValidLocalProjectSelector(q.Project)) {
+		return writeError(stderr, format, invalid())
+	}
 	if verb == "export" || verb == "restore" {
 		setup.Project = q.Project
 		req := service.LocalProjectBackupRequest{LocalProjectSetupRequest: setup, Bundle: bundle, ExpectedHead: mut.ExpectedHead}
@@ -196,6 +209,9 @@ func executeProjectCommand(ctx context.Context, args []string, stdout, stderr io
 	}
 	client, err := (servicectl.Manager{Source: deps.Source, RuntimeDir: eff.Config.Service.RuntimeDir}).Client()
 	if err != nil {
+		if readMethod != "" {
+			return writeError(stderr, format, err)
+		}
 		return writeError(stderr, format, &localgit.Error{Code: "unavailable", Field: "service"})
 	}
 	q.Kind = localgit.Kind(kind)

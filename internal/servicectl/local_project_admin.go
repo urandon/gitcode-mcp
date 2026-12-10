@@ -70,7 +70,12 @@ func localProjectAdminProvider(host *service.LocalProjects, receipts *AdminContr
 	return func(ctx context.Context, operation string, raw json.RawMessage) (result any, err error) {
 		defer func() {
 			if err != nil {
-				err = localProjectAdminError(err)
+				switch operation {
+				case "status", "list", "get", "history", "search":
+					err = adminDaemonReadError("LocalProjects."+strings.ToUpper(operation[:1])+operation[1:], err)
+				default:
+					err = localProjectAdminError(err)
+				}
 			}
 		}()
 		switch operation {

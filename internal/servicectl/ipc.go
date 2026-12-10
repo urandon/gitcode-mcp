@@ -560,7 +560,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		if err := c.Policy.Require("ipc", method); err != nil {
 			return err
 		}
-		if err := c.checkPolicyPeer(ctx); err != nil {
+		if err := c.checkPolicyPeer(ctx, method); err != nil {
 			return err
 		}
 	}
@@ -582,7 +582,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		address = c.SocketPath
 	}
 	if address == "" {
-		return errors.New("service address is required")
+		return daemonReadTransportError(method, errors.New("service address is required"))
 	}
 	if network == "mem" {
 		return c.callMemory(ctx, address, method, params, result)
@@ -590,12 +590,12 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
-		return err
+		return daemonReadTransportError(method, err)
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return rpcCallerError(ctx, err)
+			return daemonReadTransportError(method, rpcCallerError(ctx, err))
 		}
 	}
 	closed := make(chan struct{})
@@ -621,11 +621,15 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		return err
 	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return rpcCallerError(ctx, err)
+		return daemonReadTransportError(method, rpcCallerError(ctx, err))
 	}
 	var resp RPCResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		return rpcCallerError(ctx, err)
+		err = rpcCallerError(ctx, err)
+		if readEndpointUnreachable(err) {
+			return daemonReadTransportError(method, err)
+		}
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -662,7 +666,7 @@ func rpcCallerError(ctx context.Context, err error) error {
 func (c *RPCClient) callMemory(ctx context.Context, address, method string, params any, result any) error {
 	server, ctx, release, err := memoryRequestOwner(ctx, address)
 	if err != nil {
-		return err
+		return daemonReadTransportError(method, err)
 	}
 	defer release()
 	id := c.nextID.Add(1)

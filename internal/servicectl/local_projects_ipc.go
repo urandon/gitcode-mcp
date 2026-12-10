@@ -242,12 +242,15 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if operation, _ := daemonReadOperation(method); operation != "" {
+			return daemonReadEndpointError{}
+		}
 		return localHostError("unavailable")
 	}
 	if network == "mem" {
 		server, ownerCtx, release, ownerErr := memoryRequestOwner(ctx, address)
 		if ownerErr != nil {
-			return ownerErr
+			return daemonReadTransportError(method, ownerErr)
 		}
 		defer release()
 		sent = true
@@ -258,6 +261,9 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		if dialErr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if operation, _ := daemonReadOperation(method); operation != "" {
+				return daemonReadEndpointError{}
 			}
 			return localHostError("unavailable")
 		}
@@ -276,6 +282,9 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 	}
 	if ctx.Err() != nil {
 		return failure()
+	}
+	if operation, _ := daemonReadOperation(method); operation != "" && len(response) == 0 {
+		return daemonReadEndpointError{}
 	}
 	if len(response) > localProjectResponseBytes {
 		if method == "LocalProjects.Mutate" {

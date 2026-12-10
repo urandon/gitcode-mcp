@@ -89,6 +89,16 @@ gitcode-mcp repo-docs search --repo owner/repo $SOURCE_FLAGS "writer lease"
 gitcode-mcp repo-docs search --repo owner/repo $SOURCE_FLAGS --mode fulltext "writer lease"
 ```
 
+Read errors distinguish an incomplete authority selector
+(`repository_docs_source_selector_required`), an unavailable local daemon
+(`service_unavailable`), and a registration the running daemon does not find.
+For an unavailable daemon, check `gitcode-mcp service status` for the same
+runtime; ask the operator to start the configured daemon explicitly, then retry
+only the read. A missing registration on a reachable daemon needs verification
+of the selected cache, enrollment and local Git authority instead. A search
+never starts the daemon, enrolls a source, contacts GitCode, or fetches Git
+objects to recover from one of these errors.
+
 `index` always submits daemon-owned work and returns or attaches to its public
 job id. It never infers private authority from the shell or MCP working
 directory. A stale generation fails closed; replacing an authority is a

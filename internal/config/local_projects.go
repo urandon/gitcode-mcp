@@ -96,12 +96,14 @@ func (LocalProjectConfigError) DiagnosticCode() string { return "local_git_inval
 var localName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 var localProjectID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
+func ValidLocalProjectSelector(selector string) bool { return localName.MatchString(selector) }
+
 func ValidateLocalProjects(mode string, projects map[string]LocalProjectConfig) error {
 	if mode != "" && mode != "cache" && mode != ServiceModeLocal || len(projects) > 32 || mode == ServiceModeLocal && len(projects) == 0 || len(projects) > 0 && mode != ServiceModeLocal {
 		return LocalProjectConfigError{}
 	}
 	for selector, p := range projects {
-		if !localName.MatchString(selector) || !localName.MatchString(p.StorageRef) || !localProjectID.MatchString(p.ProjectID) || p.Backend != "local_git" || len(p.Ref) > 256 || !strings.HasPrefix(p.Ref, "refs/heads/") || p.RAGProfile != "" && p.RAGProfile != "disabled" && !localName.MatchString(p.RAGProfile) {
+		if !ValidLocalProjectSelector(selector) || !localName.MatchString(p.StorageRef) || !localProjectID.MatchString(p.ProjectID) || p.Backend != "local_git" || len(p.Ref) > 256 || !strings.HasPrefix(p.Ref, "refs/heads/") || p.RAGProfile != "" && p.RAGProfile != "disabled" && !localName.MatchString(p.RAGProfile) {
 			return LocalProjectConfigError{}
 		}
 	}

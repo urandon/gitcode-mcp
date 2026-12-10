@@ -2102,12 +2102,12 @@ func (s *Server) callRepositoryDocsSources(ctx context.Context, id *json.RawMess
 	}
 	client, err := s.localServiceClient()
 	if err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_sources", RepoID: a.RepoID, Subsystem: "service"})
+		s.writeDaemonReadError(id, "RepositoryDocs.Sources", a.RepoID, err)
 		return
 	}
 	var result servicectl.RepositoryDocsSourceListResult
 	if err := client.Call(ctx, "RepositoryDocs.Sources", servicectl.RepositoryDocsSourceListRequest{RepoID: a.RepoID, CachePath: s.runtimeContext.EffectiveCachePath}, &result); err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_sources", RepoID: a.RepoID, Subsystem: "service"})
+		s.writeDaemonReadError(id, "RepositoryDocs.Sources", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_sources repo=%s registration=%s enabled=%t sources=%d", result.RepoID, result.RegistrationID, result.Enabled, len(result.Sources))
@@ -2121,7 +2121,7 @@ func (s *Server) callRepositoryDocsPolicy(ctx context.Context, id *json.RawMessa
 		return
 	}
 	if validation := validateRepositoryDocsSelector(a); validation != nil {
-		s.writeError(id, -32602, "Invalid params", validation)
+		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Policy", a.RepoID, validation)
 		return
 	}
 	if s.repositoryDocsPolicy == nil {
@@ -2130,7 +2130,7 @@ func (s *Server) callRepositoryDocsPolicy(ctx context.Context, id *json.RawMessa
 	}
 	result, err := s.repositoryDocsPolicy(ctx, repositorydocs.PolicyRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
 	if err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_policy", RepoID: a.RepoID})
+		s.writeDaemonReadError(id, "RepositoryDocs.Policy", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_policy=%s commit=%s source=%s", result.Policy.Status, result.CommitOID, result.Policy.Source)
@@ -2144,18 +2144,18 @@ func (s *Server) callRepositoryDocsPlan(ctx context.Context, id *json.RawMessage
 		return
 	}
 	if validation := validateRepositoryDocsSelector(a); validation != nil {
-		s.writeError(id, -32602, "Invalid params", validation)
+		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Plan", a.RepoID, validation)
 		return
 	}
 	client, err := s.localServiceClient()
 	if err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_plan", RepoID: a.RepoID, Subsystem: "service"})
+		s.writeDaemonReadError(id, "RepositoryDocs.Plan", a.RepoID, err)
 		return
 	}
 	var result repositorydocs.PlanResult
 	req := servicectl.RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration}, RepoID: a.RepoID, CachePath: s.runtimeContext.EffectiveCachePath, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree}
 	if err := client.Call(ctx, "RepositoryDocs.Plan", req, &result); err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_plan", RepoID: a.RepoID, Subsystem: "service"})
+		s.writeDaemonReadError(id, "RepositoryDocs.Plan", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_plan commit=%s eligible_files=%d eligible_bytes=%d excluded=%d missing=%d", result.CommitOID, result.EligibleFiles, result.EligibleBytes, result.ExcludedFiles, result.MissingObjects)
@@ -2169,7 +2169,7 @@ func (s *Server) callRepositoryDocsStatus(ctx context.Context, id *json.RawMessa
 		return
 	}
 	if validation := validateRepositoryDocsSelector(a); validation != nil {
-		s.writeError(id, -32602, "Invalid params", validation)
+		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Status", a.RepoID, validation)
 		return
 	}
 	if s.repositoryDocsStatus == nil {
@@ -2178,7 +2178,7 @@ func (s *Server) callRepositoryDocsStatus(ctx context.Context, id *json.RawMessa
 	}
 	result, err := s.repositoryDocsStatus(ctx, repositorydocs.StatusRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
 	if err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_status", RepoID: a.RepoID})
+		s.writeDaemonReadError(id, "RepositoryDocs.Status", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_status=%s commit=%s revision_sets=%d", result.Policy.Status, result.CommitOID, len(result.RevisionSets))
@@ -2192,7 +2192,7 @@ func (s *Server) callRepositoryDocsSearch(ctx context.Context, id *json.RawMessa
 		return
 	}
 	if validation := validateRepositoryDocsSelector(a); validation != nil {
-		s.writeError(id, -32602, "Invalid params", validation)
+		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Search", a.RepoID, validation)
 		return
 	}
 	if strings.TrimSpace(a.Query) == "" {
@@ -2209,11 +2209,19 @@ func (s *Server) callRepositoryDocsSearch(ctx context.Context, id *json.RawMessa
 	}
 	result, err := s.repositoryDocsSearch(ctx, repositorydocs.SearchRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Query: a.Query, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree, Mode: a.Mode, Limit: a.Limit})
 	if err != nil {
-		s.writeOperationalError(id, err, domainErrorContext{Operation: "repository_docs_search", RepoID: a.RepoID})
+		s.writeDaemonReadError(id, "RepositoryDocs.Search", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_search=%s->%s commit=%s authority=%s results=%d", result.RequestedMode, result.EffectiveMode, result.EffectiveRevision, result.Authority, len(result.Hits))
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
+}
+
+func (s *Server) writeRepositoryDocsReadValidation(id *json.RawMessage, method, repoID string, validation *errorData) {
+	if validation.Code == "repository_docs_source_selector_required" {
+		s.writeDaemonReadError(id, method, repoID, servicectl.RPCDomainError{Code: validation.Code})
+		return
+	}
+	s.writeError(id, -32602, validation.Message, validation)
 }
 
 func (s *Server) callRepositoryDocsIndex(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
