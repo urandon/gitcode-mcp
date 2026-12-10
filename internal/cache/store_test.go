@@ -69,6 +69,32 @@ func TestBacklinkSummariesBoundRowsWithoutBodiesOrEdgeDeduplication(t *testing.T
 			t.Fatalf("summary must keep its aliases without a body: %+v", row)
 		}
 	}
+
+	// Legacy databases can contain orphan edges. They must not consume
+	// either a returned slot or the one-row lookahead.
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sources WHERE repo_id=? AND id=?`, "fixture-a", "TASK-001"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{0, 1} {
+		page, err := store.ListBacklinkSummaries(ctx, "fixture-a", "DOC-123", 2, offset)
+		if err != nil || len(page) != 2-offset || page[0].ID != "TASK-002" {
+			t.Fatalf("orphan consumed a slot at offset %d: %+v, %v", offset, page, err)
+		}
+	}
 }
 
 func TestListSourcesHydratesAliasesInBatchesAndKeepsRepoScope(t *testing.T) {

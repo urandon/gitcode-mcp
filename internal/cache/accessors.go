@@ -402,13 +402,15 @@ func (s *SQLiteStore) GetBacklinksScoped(ctx context.Context, repoID, targetID s
 }
 
 // ListBacklinkSummaries preserves one row per edge, as GetBacklinksScoped does,
-// but reads only summary fields and hydrates aliases only for the selected page.
+// excluding edges without a source before they consume a page slot. It reads
+// only summary fields and hydrates aliases only for the selected page.
 func (s *SQLiteStore) ListBacklinkSummaries(ctx context.Context, repoID, targetID string, limit, offset int) ([]Source, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT s.repo_id, s.id, s.kind, s.path, s.title, s.status, s.provenance, s.updated_at
 FROM (
-    SELECT repo_id, source_id, kind, text FROM links
-    WHERE repo_id = ? AND target_id = ?
-    ORDER BY source_id, kind, text LIMIT ? OFFSET ?
+    SELECT e.repo_id, e.source_id, e.kind, e.text FROM links e
+    WHERE e.repo_id = ? AND e.target_id = ?
+      AND EXISTS (SELECT 1 FROM sources linked WHERE linked.repo_id = e.repo_id AND linked.id = e.source_id)
+    ORDER BY e.source_id, e.kind, e.text LIMIT ? OFFSET ?
 ) l JOIN sources s ON l.repo_id = s.repo_id AND l.source_id = s.id
 ORDER BY l.source_id, l.kind, l.text`, repoID, targetID, limit, offset)
 	if err != nil {
