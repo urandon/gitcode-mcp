@@ -1091,7 +1091,6 @@ func (s *Server) toolsCall(ctx context.Context, req request) {
 		}
 		s.svc = dependencies.svc
 		s.ragStatus, s.ragSearch = dependencies.ragStatus, dependencies.ragSearch
-		s.repositoryDocsPolicy, s.repositoryDocsStatus, s.repositoryDocsSearch = dependencies.repositoryDocsPolicy, dependencies.repositoryDocsStatus, dependencies.repositoryDocsSearch
 	}
 	tool.handler(ctx, req.ID, args)
 }
@@ -2124,11 +2123,13 @@ func (s *Server) callRepositoryDocsPolicy(ctx context.Context, id *json.RawMessa
 		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Policy", a.RepoID, validation)
 		return
 	}
-	if s.repositoryDocsPolicy == nil {
-		s.writeError(id, -32000, "Server error", &errorData{Code: "repository_docs_policy_unavailable", Message: "repository documentation policy provider is not configured"})
-		return
+	var result repositorydocs.PolicyResult
+	var err error
+	if s.repositoryDocsPolicy != nil {
+		result, err = s.repositoryDocsPolicy(ctx, repositorydocs.PolicyRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
+	} else {
+		err = s.repositoryDocsDaemonQuery(ctx, "RepositoryDocs.Policy", a, &result)
 	}
-	result, err := s.repositoryDocsPolicy(ctx, repositorydocs.PolicyRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
 	if err != nil {
 		s.writeDaemonReadError(id, "RepositoryDocs.Policy", a.RepoID, err)
 		return
@@ -2147,14 +2148,8 @@ func (s *Server) callRepositoryDocsPlan(ctx context.Context, id *json.RawMessage
 		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Plan", a.RepoID, validation)
 		return
 	}
-	client, err := s.localServiceClient()
-	if err != nil {
-		s.writeDaemonReadError(id, "RepositoryDocs.Plan", a.RepoID, err)
-		return
-	}
 	var result repositorydocs.PlanResult
-	req := servicectl.RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration}, RepoID: a.RepoID, CachePath: s.runtimeContext.EffectiveCachePath, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree}
-	if err := client.Call(ctx, "RepositoryDocs.Plan", req, &result); err != nil {
+	if err := s.repositoryDocsDaemonQuery(ctx, "RepositoryDocs.Plan", a, &result); err != nil {
 		s.writeDaemonReadError(id, "RepositoryDocs.Plan", a.RepoID, err)
 		return
 	}
@@ -2172,11 +2167,13 @@ func (s *Server) callRepositoryDocsStatus(ctx context.Context, id *json.RawMessa
 		s.writeRepositoryDocsReadValidation(id, "RepositoryDocs.Status", a.RepoID, validation)
 		return
 	}
-	if s.repositoryDocsStatus == nil {
-		s.writeError(id, -32000, "Server error", &errorData{Code: "repository_docs_status_unavailable", Message: "repository documentation status provider is not configured"})
-		return
+	var result repositorydocs.StatusResult
+	var err error
+	if s.repositoryDocsStatus != nil {
+		result, err = s.repositoryDocsStatus(ctx, repositorydocs.StatusRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
+	} else {
+		err = s.repositoryDocsDaemonQuery(ctx, "RepositoryDocs.Status", a, &result)
 	}
-	result, err := s.repositoryDocsStatus(ctx, repositorydocs.StatusRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree})
 	if err != nil {
 		s.writeDaemonReadError(id, "RepositoryDocs.Status", a.RepoID, err)
 		return
@@ -2203,17 +2200,34 @@ func (s *Server) callRepositoryDocsSearch(ctx context.Context, id *json.RawMessa
 		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "limit must be non-negative"})
 		return
 	}
-	if s.repositoryDocsSearch == nil {
-		s.writeError(id, -32000, "Server error", &errorData{Code: "repository_docs_search_unavailable", Message: "repository documentation search provider is not configured"})
-		return
+	var result repositorydocs.SearchResult
+	var err error
+	if s.repositoryDocsSearch != nil {
+		result, err = s.repositoryDocsSearch(ctx, repositorydocs.SearchRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Query: a.Query, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree, Mode: a.Mode, Limit: a.Limit})
+	} else {
+		err = s.repositoryDocsDaemonQuery(ctx, "RepositoryDocs.Search", a, &result)
 	}
-	result, err := s.repositoryDocsSearch(ctx, repositorydocs.SearchRequest{RepoID: a.RepoID, RegistrationID: a.RegistrationID, SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration, Query: a.Query, Revision: a.Revision, IncludeWorktree: a.IncludeWorktree, Mode: a.Mode, Limit: a.Limit})
 	if err != nil {
 		s.writeDaemonReadError(id, "RepositoryDocs.Search", a.RepoID, err)
 		return
 	}
 	text := fmt.Sprintf("repository_docs_search=%s->%s commit=%s authority=%s results=%d", result.RequestedMode, result.EffectiveMode, result.EffectiveRevision, result.Authority, len(result.Hits))
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
+}
+
+// The daemon owns cache binding and local Git authority resolution. A request
+// must not bootstrap or migrate a cache in the MCP process before dialing it.
+func (s *Server) repositoryDocsDaemonQuery(ctx context.Context, method string, a repositoryDocsArgs, result any) error {
+	client, err := s.localServiceClient()
+	if err != nil {
+		return err
+	}
+	return client.Call(ctx, method, servicectl.RepositoryDocsQueryRequest{
+		RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: a.RegistrationID,
+			SourceRegistrationID: a.SourceRegistrationID, SourceRegistrationGeneration: a.SourceRegistrationGeneration},
+		RepoID: a.RepoID, CachePath: s.runtimeContext.EffectiveCachePath, Revision: a.Revision,
+		IncludeWorktree: a.IncludeWorktree, Query: a.Query, Mode: a.Mode, Limit: a.Limit,
+	}, result)
 }
 
 func (s *Server) writeRepositoryDocsReadValidation(id *json.RawMessage, method, repoID string, validation *errorData) {

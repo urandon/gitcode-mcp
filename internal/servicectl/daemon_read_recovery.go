@@ -2,6 +2,7 @@ package servicectl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -39,12 +40,62 @@ func (daemonReadEndpointError) Error() string {
 }
 func (daemonReadEndpointError) DiagnosticCode() string { return "service_unavailable" }
 
-func daemonReadTransportError(method string, err error) error {
-	if operation, _ := daemonReadOperation(method); operation == "" || err == nil ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+func daemonReadTransportError(ctx context.Context, method string, err error) error {
+	if operation, _ := daemonReadOperation(method); operation == "" || err == nil {
+		return err
+	}
+	err = rpcCallerError(ctx, err)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	return daemonReadEndpointError{}
+}
+
+func daemonReadPolicyError(code string) bool {
+	switch code {
+	case "capability_policy_denied", "capability_policy_mismatch", "capability_policy_unavailable", "capability_policy_unmapped", "capability_policy_invalid":
+		return true
+	default:
+		return false
+	}
+}
+
+func daemonReadRPCCancelled(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "operation_cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "operation_timeout"
+	default:
+		return ""
+	}
+}
+
+// Older daemons omit the ID on pre-dispatch policy denials. That exception
+// cannot be used to claim success or make any statement about local authority.
+func validDaemonReadResponse(data json.RawMessage, id int64, resp *observationRPCResponse) bool {
+	if strictObservationResponse(data, resp) != nil || resp.JSONRPC != jsonrpcVersion {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	if resp.Error != nil {
+		return len(resp.Result) == 0 && (string(resp.ID) == string(mustLocalID(id)) ||
+			len(resp.ID) == 0 && daemonReadPolicyError(resp.Error.DiagnosticCode))
+	}
+	return len(fields["error"]) == 0 && string(resp.ID) == string(mustLocalID(id)) && len(resp.Result) > 0 && string(resp.Result) != "null"
+}
+
+func repositoryDocsReadResourceError(ctx context.Context, err error, code string) error {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	if daemonReadRPCCancelled(err) != "" {
+		return err
+	}
+	return RepositoryDocsSourceUnavailableError{code: code}
 }
 
 func readEndpointUnreachable(err error) bool {
@@ -66,9 +117,9 @@ func DescribeDaemonRead(method string, err error) (DaemonReadDiagnostic, bool) {
 		code = coded.DiagnosticCode()
 	}
 	switch {
-	case errors.Is(err, context.Canceled):
+	case code == "operation_cancelled" || errors.Is(err, context.Canceled):
 		d.Code, d.Message, d.Remediation = "operation_cancelled", "The local read was cancelled.", "Repeat this read only if the result is still needed."
-	case errors.Is(err, context.DeadlineExceeded):
+	case code == "operation_timeout" || errors.Is(err, context.DeadlineExceeded):
 		d.Code, d.Message, d.Remediation = "operation_timeout", "The local read did not finish before its deadline.", "Check the selected daemon with gitcode-mcp service status, then retry the read if needed."
 	case code == "service_unavailable" || readEndpointUnreachable(err):
 		d.Code, d.Message = "service_unavailable", "This read requires the configured local daemon; its endpoint did not answer."
@@ -77,8 +128,12 @@ func DescribeDaemonRead(method string, err error) (DaemonReadDiagnostic, bool) {
 			start = "gitcode-mcp service run with the trusted strict-local configuration"
 		}
 		d.Remediation = "Check gitcode-mcp service status. If it is stopped, ask the operator to explicitly start it with " + start + ", then retry this read."
-	case code == "capability_policy_denied" || code == "capability_policy_mismatch" || code == "capability_policy_unavailable" || code == "capability_policy_unmapped" || code == "capability_policy_invalid":
+	case daemonReadPolicyError(code):
 		d.Code, d.Message, d.Remediation = code, "The trusted service policy could not authorize this read.", "Ask the operator to check the configured daemon and matching capability policy. Do not bypass the policy."
+	case code == "service_stopping":
+		d.Code, d.Message, d.Remediation = code, "The selected daemon is stopping.", "Wait for the operator-managed service to become ready before retrying this read."
+	case code == "service_invalid_response":
+		d.Code, d.Message, d.Remediation = code, "The local daemon did not return a valid response to this read.", "Ask the operator to verify the configured endpoint and daemon version before retrying."
 	case local:
 		describeLocalProjectRead(&d, code)
 	default:

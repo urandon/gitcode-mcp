@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +23,34 @@ type readRecoveryWire struct {
 			Remediation string `json:"remediation"`
 		} `json:"data"`
 	} `json:"error"`
+}
+
+func TestRepositoryDocsMCPReadsDoNotBootstrapCache(t *testing.T) {
+	src := newTestSource(t)
+	src.env["GITCODE_MCP_SERVICE_ADDRESS"] = filepath.Join(t.TempDir(), "synthetic-private.sock")
+	unusableCache := t.TempDir()
+	missingCache := filepath.Join(t.TempDir(), "not-created.db")
+	for _, tool := range []string{"repository_docs_search", "repository_docs_status", "repository_docs_policy", "repository_docs_sources", "repository_docs_plan"} {
+		t.Run(tool, func(t *testing.T) {
+			args := map[string]any{"repo_id": "example/repo", "query": "fixture"}
+			for _, path := range []string{unusableCache, missingCache} {
+				resp := callReadRecoveryMCP(t, src, tool, args, "--cache-path", path)
+				if resp.Error.Data.Code != "service_unavailable" {
+					t.Fatalf("cache bootstrap masked missing daemon: %s", resp.Error.Data.Code)
+				}
+			}
+			if tool != "repository_docs_sources" {
+				args["registration_id"] = "incomplete"
+				resp := callReadRecoveryMCP(t, src, tool, args, "--cache-path", unusableCache)
+				if resp.Error.Data.Code != "repository_docs_source_selector_required" {
+					t.Fatalf("cache bootstrap masked invalid selector: %s", resp.Error.Data.Code)
+				}
+			}
+		})
+	}
+	if _, err := os.Stat(missingCache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("documentation reads created the missing cache")
+	}
 }
 
 func callReadRecoveryMCP(t *testing.T, src config.Source, name string, params any, args ...string) readRecoveryWire {

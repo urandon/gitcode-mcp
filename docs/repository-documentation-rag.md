@@ -92,6 +92,8 @@ gitcode-mcp repo-docs search --repo owner/repo $SOURCE_FLAGS --mode fulltext "wr
 Read errors distinguish an incomplete authority selector
 (`repository_docs_source_selector_required`), an unavailable local daemon
 (`service_unavailable`), and a registration the running daemon does not find.
+MCP validates selectors before contacting the daemon. The daemon resolves the
+selected cache and authority; the MCP read does not open or migrate SQLite.
 For an unavailable daemon, check `gitcode-mcp service status` for the same
 runtime; ask the operator to start the configured daemon explicitly, then retry
 only the read. A missing registration on a reachable daemon needs verification

@@ -54,6 +54,18 @@ func TestAdminRepositoryDocsSearchUsesPrivateRegistrationAuthority(t *testing.T)
 	if !errors.As(err, &control) || control.Code != "repository_docs_registration_not_found" || strings.Contains(control.Remediation, "render a new plan") || strings.Contains(control.Remediation, "service start") {
 		t.Fatal("reachable Admin returned write or outage remediation for an absent registration")
 	}
+	expired, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancelExpired()
+	_, err = controls.SearchRepositoryDocs(expired, adminhttp.RepositoryDocsSearchRequest{RegistrationID: entry.RegistrationID, Query: "private registration", Mode: "fulltext"})
+	if !errors.As(err, &control) || control.Code != "operation_timeout" || strings.Contains(control.Remediation, "service start") {
+		t.Fatal("Admin search misclassified caller deadline")
+	}
+	cancelled, cancelRead := context.WithCancel(ctx)
+	cancelRead()
+	_, err = controls.PlanRepositoryDocs(cancelled, adminhttp.RepositoryDocsPlanRequest{RegistrationID: entry.RegistrationID, Revision: "HEAD"})
+	if !errors.As(err, &control) || control.Code != "operation_cancelled" || strings.Contains(control.Remediation, "service start") {
+		t.Fatal("Admin plan misclassified caller cancellation")
+	}
 	planned, err := controls.PlanRepositoryDocs(ctx, adminhttp.RepositoryDocsPlanRequest{RegistrationID: entry.RegistrationID, Revision: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
@@ -155,18 +167,22 @@ func TestRPCRepositoryDocsRegistrationAllowsFullTextWithoutEmbeddingProvider(t *
 	maintenance := NewMaintenanceManager(manager, jobs, filepath.Join(dir, "managed-caches.json"))
 	server := RPCServer{Manager: manager, Jobs: jobs, Maintenance: maintenance}
 	request := RegisterRepositoryDocsSourceRequest{RepoID: "legacy/repo", RepositoryPath: repositoryPath, CachePath: cachePath}
-	ipcCtx, stopIPC := context.WithCancel(ctx)
-	ipcAddress := "docs-recovery-" + t.Name()
-	ready, done := make(chan struct{}), make(chan error, 1)
-	go func() { done <- serveMemoryRPC(ipcCtx, ipcAddress, server, func() { close(ready) }) }()
-	<-ready
+	endpoint, err := os.CreateTemp(".", "docs-recovery-")
+	if err != nil {
+		t.Fatal("cannot allocate listener name")
+	}
+	endpoint.Close()
+	listener := startTestUnixListener(t, endpoint.Name())
+	ipcCtx, stopIPC := context.WithTimeout(ctx, 10*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ipcCtx, listener) }()
 	t.Cleanup(func() {
 		stopIPC()
-		if err := <-done; !errors.Is(err, context.Canceled) {
+		if err := <-done; err != nil {
 			t.Error("fixture daemon did not cleanly stop")
 		}
 	})
-	client := &RPCClient{Network: "mem", Address: ipcAddress}
+	client := &RPCClient{Address: endpoint.Name()}
 	read := RepositoryDocsQueryRequest{RepoID: "legacy/repo", CachePath: cachePath, Query: "without embeddings", Mode: repositorydocs.SearchModeFullText}
 	var result repositorydocs.SearchResult
 	readErr := client.Call(ctx, "RepositoryDocs.Search", read, &result)

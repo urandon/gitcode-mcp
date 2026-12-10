@@ -287,12 +287,12 @@ func (m *AdminControlManager) SearchRepositoryDocs(ctx context.Context, req admi
 	}
 	store, err := cache.NewSQLiteReadOnlyStore(ctx, source.CachePath)
 	if err != nil {
-		return nil, adminDaemonReadError("RepositoryDocs.Search", RepositoryDocsSourceUnavailableError{code: "repository_docs_cache_unavailable"})
+		return nil, adminDaemonReadError("RepositoryDocs.Search", repositoryDocsReadResourceError(ctx, err, "repository_docs_cache_unavailable"))
 	}
 	defer store.Close()
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
-		return nil, adminDaemonReadError("RepositoryDocs.Search", RepositoryDocsSourceUnavailableError{code: "repository_docs_source_unavailable"})
+		return nil, adminDaemonReadError("RepositoryDocs.Search", repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable"))
 	}
 	var provider rag.EmbeddingProvider
 	if req.Mode == repositorydocs.SearchModeHybrid {
@@ -324,7 +324,7 @@ func (m *AdminControlManager) PlanRepositoryDocs(ctx context.Context, req adminh
 	}
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
-		return nil, adminDaemonReadError("RepositoryDocs.Plan", RepositoryDocsSourceUnavailableError{code: "repository_docs_source_unavailable"})
+		return nil, adminDaemonReadError("RepositoryDocs.Plan", repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable"))
 	}
 	result, err := repositorydocs.InspectPlan(ctx, repo, repositorydocs.PlanRequest{
 		RepoID: source.RepoID, RegistrationID: source.RegistrationID,

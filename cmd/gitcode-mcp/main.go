@@ -22,7 +22,6 @@ import (
 	"gitcode-mcp/internal/gitcode"
 	"gitcode-mcp/internal/mcp"
 	"gitcode-mcp/internal/rag"
-	"gitcode-mcp/internal/repositorydocs"
 	"gitcode-mcp/internal/service"
 	"gitcode-mcp/internal/servicectl"
 )
@@ -656,48 +655,6 @@ func newMCPRAGSearchProvider(store cache.Store, deps StartupDeps) mcp.RAGSearchP
 	return func(ctx context.Context, req rag.SearchRequest) (rag.SearchResult, error) {
 		return rag.NewOperations(store, deps.Config, rag.OperationsOptions{}).Search(ctx, req)
 	}
-}
-
-func setMCPRepositoryDocsProviders(set func(mcp.RepositoryDocsPolicyProvider, mcp.RepositoryDocsStatusProvider, mcp.RepositoryDocsSearchProvider), store *cache.SQLiteStore, deps StartupDeps) {
-	call := func(ctx context.Context, method string, req any, out any) error {
-		manager := servicectl.Manager{Source: deps.Source, BinaryPath: os.Args[0], Version: buildinfo.Current().Version, Commit: buildinfo.Current().Commit, RuntimeDir: deps.Config.Service.RuntimeDir}
-		client, err := manager.Client()
-		if err != nil {
-			return err
-		}
-		return client.Call(ctx, method, req, out)
-	}
-	policy := func(ctx context.Context, req repositorydocs.PolicyRequest) (repositorydocs.PolicyResult, error) {
-		binding, err := store.ResolveRepositoryBinding(ctx, req.RepoID)
-		if err != nil {
-			return repositorydocs.PolicyResult{}, err
-		}
-		req.RepoID = binding.RepoID
-		var result repositorydocs.PolicyResult
-		err = call(ctx, "RepositoryDocs.Policy", servicectl.RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: req.RegistrationID, SourceRegistrationID: req.SourceRegistrationID, SourceRegistrationGeneration: req.SourceRegistrationGeneration}, RepoID: req.RepoID, CachePath: deps.Config.CachePath, Revision: req.Revision, IncludeWorktree: req.IncludeWorktree}, &result)
-		return result, err
-	}
-	status := func(ctx context.Context, req repositorydocs.StatusRequest) (repositorydocs.StatusResult, error) {
-		binding, err := store.ResolveRepositoryBinding(ctx, req.RepoID)
-		if err != nil {
-			return repositorydocs.StatusResult{}, err
-		}
-		req.RepoID = binding.RepoID
-		var result repositorydocs.StatusResult
-		err = call(ctx, "RepositoryDocs.Status", servicectl.RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: req.RegistrationID, SourceRegistrationID: req.SourceRegistrationID, SourceRegistrationGeneration: req.SourceRegistrationGeneration}, RepoID: req.RepoID, CachePath: deps.Config.CachePath, Revision: req.Revision, IncludeWorktree: req.IncludeWorktree}, &result)
-		return result, err
-	}
-	search := func(ctx context.Context, req repositorydocs.SearchRequest) (repositorydocs.SearchResult, error) {
-		binding, err := store.ResolveRepositoryBinding(ctx, req.RepoID)
-		if err != nil {
-			return repositorydocs.SearchResult{}, err
-		}
-		req.RepoID = binding.RepoID
-		var result repositorydocs.SearchResult
-		err = call(ctx, "RepositoryDocs.Search", servicectl.RepositoryDocsQueryRequest{RepositoryDocsSourceSelector: servicectl.RepositoryDocsSourceSelector{RegistrationID: req.RegistrationID, SourceRegistrationID: req.SourceRegistrationID, SourceRegistrationGeneration: req.SourceRegistrationGeneration}, RepoID: req.RepoID, CachePath: deps.Config.CachePath, Revision: req.Revision, IncludeWorktree: req.IncludeWorktree, Query: req.Query, Mode: req.Mode, Limit: req.Limit}, &result)
-		return result, err
-	}
-	set(policy, status, search)
 }
 
 func setMCPMaintenanceProviders(set func(mcp.MaintenancePlanProvider, mcp.MaintenanceApplyProvider), deps StartupDeps) {

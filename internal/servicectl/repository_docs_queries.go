@@ -69,7 +69,7 @@ func (s RPCServer) repositoryDocsStatus(ctx context.Context, req RepositoryDocsQ
 	}
 	store, err := cache.NewSQLiteReadOnlyStore(ctx, source.CachePath)
 	if err != nil {
-		return repositorydocs.StatusResult{}, RepositoryDocsSourceUnavailableError{code: "repository_docs_cache_unavailable"}
+		return repositorydocs.StatusResult{}, repositoryDocsReadResourceError(ctx, err, "repository_docs_cache_unavailable")
 	}
 	defer store.Close()
 	return repositorydocs.InspectStatus(ctx, store, repo, repositorydocs.StatusRequest{
@@ -85,7 +85,7 @@ func (s RPCServer) repositoryDocsSearch(ctx context.Context, req RepositoryDocsQ
 	}
 	store, err := cache.NewSQLiteReadOnlyStore(ctx, source.CachePath)
 	if err != nil {
-		return repositorydocs.SearchResult{}, RepositoryDocsSourceUnavailableError{code: "repository_docs_cache_unavailable"}
+		return repositorydocs.SearchResult{}, repositoryDocsReadResourceError(ctx, err, "repository_docs_cache_unavailable")
 	}
 	defer store.Close()
 	var provider rag.EmbeddingProvider
@@ -105,15 +105,21 @@ func (s RPCServer) repositoryDocsQuerySource(ctx context.Context, req Repository
 		return repositoryDocsAdminSource{}, nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_registration_unavailable"}
 	}
 	source, err := s.repositoryDocsSourceForRequest(ctx, req.RepoID, req.CachePath, req.RepositoryDocsSourceSelector)
+	if cause := ctx.Err(); cause != nil {
+		return repositoryDocsAdminSource{}, nil, cause
+	}
 	if err != nil {
 		return repositoryDocsAdminSource{}, nil, err
 	}
 	if !repositoryDocsSourceMatchesRepo(ctx, source, req.RepoID) {
+		if cause := ctx.Err(); cause != nil {
+			return repositoryDocsAdminSource{}, nil, cause
+		}
 		return repositoryDocsAdminSource{}, nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_repo_conflict"}
 	}
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
-		return repositoryDocsAdminSource{}, nil, RepositoryDocsSourceUnavailableError{}
+		return repositoryDocsAdminSource{}, nil, repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable")
 	}
 	return source, repo, nil
 }
@@ -159,6 +165,9 @@ func (s RPCServer) repositoryDocsSources(ctx context.Context, req RepositoryDocs
 		return RepositoryDocsSourceListResult{}, RepositoryDocsSourceUnavailableError{code: "repository_docs_registration_unavailable"}
 	}
 	cacheUUID, canonicalRepoID, err := s.repositoryDocsCacheBinding(ctx, req.RepoID, req.CachePath)
+	if cause := ctx.Err(); cause != nil {
+		return RepositoryDocsSourceListResult{}, cause
+	}
 	if err != nil {
 		return RepositoryDocsSourceListResult{}, err
 	}

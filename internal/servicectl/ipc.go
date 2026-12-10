@@ -186,6 +186,12 @@ func (s RPCServer) handleConn(ctx context.Context, conn net.Conn) {
 		if err := s.Manager.requirePolicy("ipc", req.Method); err != nil {
 			var coded interface{ DiagnosticCode() string }
 			resp = RPCResponse{JSONRPC: jsonrpcVersion, Error: &RPCError{Code: -32000, Message: err.Error()}}
+			if operation, _ := daemonReadOperation(req.Method); operation != "" {
+				// Do not reflect arbitrary structured IDs in a rejected request.
+				if id, ok := req.ID.(float64); ok {
+					resp.ID = id
+				}
+			}
 			if errors.As(err, &coded) {
 				resp.Error.DiagnosticCode = coded.DiagnosticCode()
 			}
@@ -228,6 +234,11 @@ func (s RPCServer) handleRequest(ctx context.Context, req RPCRequest) RPCRespons
 	resp := RPCResponse{JSONRPC: jsonrpcVersion, ID: req.ID}
 	if ctx.Err() != nil || s.runtimeContext != nil && s.runtimeContext.Err() != nil {
 		resp.Error = &RPCError{Code: -32000, Message: "service is stopping", DiagnosticCode: "service_stopping"}
+		if op, _ := daemonReadOperation(req.Method); op != "" && (s.runtimeContext == nil || s.runtimeContext.Err() == nil) {
+			if cause := ctx.Err(); cause != nil {
+				resp.Error.Message, resp.Error.DiagnosticCode = cause.Error(), daemonReadRPCCancelled(cause)
+			}
+		}
 		return resp
 	}
 	if req.JSONRPC != jsonrpcVersion {
@@ -240,6 +251,11 @@ func (s RPCServer) handleRequest(ctx context.Context, req RPCRequest) RPCRespons
 		var coded interface{ DiagnosticCode() string }
 		if errors.As(err, &coded) {
 			resp.Error.DiagnosticCode = coded.DiagnosticCode()
+		}
+		if op, _ := daemonReadOperation(req.Method); op != "" {
+			if code := daemonReadRPCCancelled(err); code != "" {
+				resp.Error.DiagnosticCode = code
+			}
 		}
 		var query observability.QueryError
 		if observationMethod(req.Method) && errors.As(err, &query) {
@@ -582,7 +598,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		address = c.SocketPath
 	}
 	if address == "" {
-		return daemonReadTransportError(method, errors.New("service address is required"))
+		return daemonReadTransportError(ctx, method, errors.New("service address is required"))
 	}
 	if network == "mem" {
 		return c.callMemory(ctx, address, method, params, result)
@@ -590,12 +606,12 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
-		return daemonReadTransportError(method, err)
+		return daemonReadTransportError(ctx, method, err)
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return daemonReadTransportError(method, rpcCallerError(ctx, err))
+			return daemonReadTransportError(ctx, method, rpcCallerError(ctx, err))
 		}
 	}
 	closed := make(chan struct{})
@@ -621,15 +637,38 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		return err
 	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return daemonReadTransportError(method, rpcCallerError(ctx, err))
+		return daemonReadTransportError(ctx, method, rpcCallerError(ctx, err))
+	}
+	decoder := json.NewDecoder(conn)
+	if op, _ := daemonReadOperation(method); op != "" {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			if readEndpointUnreachable(err) {
+				return daemonReadTransportError(ctx, method, err)
+			}
+			if err = rpcCallerError(ctx, err); daemonReadRPCCancelled(err) != "" {
+				return err
+			}
+			return RPCDomainError{Code: "service_invalid_response", Message: "invalid daemon read response"}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var response observationRPCResponse
+		if !validDaemonReadResponse(raw, id, &response) {
+			return RPCDomainError{Code: "service_invalid_response", Message: "invalid daemon read response"}
+		}
+		if response.Error != nil {
+			return RPCDomainError{Code: response.Error.DiagnosticCode, Message: "daemon read rejected"}
+		}
+		if result == nil {
+			return nil
+		}
+		return json.Unmarshal(response.Result, result)
 	}
 	var resp RPCResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		err = rpcCallerError(ctx, err)
-		if readEndpointUnreachable(err) {
-			return daemonReadTransportError(method, err)
-		}
-		return err
+	if err := decoder.Decode(&resp); err != nil {
+		return rpcCallerError(ctx, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -666,7 +705,7 @@ func rpcCallerError(ctx context.Context, err error) error {
 func (c *RPCClient) callMemory(ctx context.Context, address, method string, params any, result any) error {
 	server, ctx, release, err := memoryRequestOwner(ctx, address)
 	if err != nil {
-		return daemonReadTransportError(method, err)
+		return daemonReadTransportError(ctx, method, err)
 	}
 	defer release()
 	id := c.nextID.Add(1)
