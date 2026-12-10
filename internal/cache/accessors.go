@@ -401,6 +401,42 @@ func (s *SQLiteStore) GetBacklinksScoped(ctx context.Context, repoID, targetID s
 	return sources, nil
 }
 
+// ListBacklinkSummaries preserves one row per edge, as GetBacklinksScoped does,
+// but reads only summary fields and hydrates aliases only for the selected page.
+func (s *SQLiteStore) ListBacklinkSummaries(ctx context.Context, repoID, targetID string, limit, offset int) ([]Source, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.repo_id, s.id, s.kind, s.path, s.title, s.status, s.provenance, s.updated_at
+FROM (
+    SELECT repo_id, source_id, kind, text FROM links
+    WHERE repo_id = ? AND target_id = ?
+    ORDER BY source_id, kind, text LIMIT ? OFFSET ?
+) l JOIN sources s ON l.repo_id = s.repo_id AND l.source_id = s.id
+ORDER BY l.source_id, l.kind, l.text`, repoID, targetID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sources []Source
+	for rows.Next() {
+		var source Source
+		var updated string
+		if err := rows.Scan(&source.RepoID, &source.ID, &source.Kind, &source.Path, &source.Title, &source.Status, &source.Provenance, &updated); err != nil {
+			return nil, err
+		}
+		source.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		sources = append(sources, source)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := s.attachSourceAliases(ctx, sources); err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
 func (s *SQLiteStore) UpsertChunk(ctx context.Context, chunk Chunk) (Chunk, error) {
 	if chunk.RepoID == "" && chunk.SourceID != "" {
 		repoID, err := s.repoIDForSource(ctx, chunk.SourceID)

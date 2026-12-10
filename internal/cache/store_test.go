@@ -42,6 +42,35 @@ func TestBacklinks(t *testing.T) {
 	}
 }
 
+func TestBacklinkSummariesBoundRowsWithoutBodiesOrEdgeDeduplication(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t, ctx)
+	defer store.Close()
+	mustUpsertGraph(t, ctx, store, SourceGraph{Source: testSource("DOC-123", "doc", "Target")})
+	for _, id := range []string{"TASK-002", "TASK-001"} {
+		source := testSource(id, "task", id)
+		source.Path = "project/" + id + ".md"
+		source.Body = "detail that is not part of a summary"
+		mustUpsertGraph(t, ctx, store, SourceGraph{Source: source, Identities: []Identity{{AliasType: "path", Alias: source.Path}}, Links: []Link{
+			{TargetID: "DOC-123", Kind: "parent"},
+			{TargetID: "DOC-123", Kind: "reference"},
+		}})
+	}
+	all, err := store.GetBacklinksScoped(ctx, "fixture-a", "DOC-123")
+	if err != nil || len(all) != 4 || all[1].Body == "" {
+		t.Fatalf("full backlink fixture: %d rows, %v", len(all), err)
+	}
+	summary, err := store.ListBacklinkSummaries(ctx, "fixture-a", "DOC-123", 2, 1)
+	if err != nil || len(summary) != 2 || summary[0].ID != "TASK-001" || summary[1].ID != "TASK-002" {
+		t.Fatalf("wrong bounded edge page: %+v, %v", summary, err)
+	}
+	for _, row := range summary {
+		if row.Body != "" || len(row.Aliases) != 1 {
+			t.Fatalf("summary must keep its aliases without a body: %+v", row)
+		}
+	}
+}
+
 func TestListSourcesHydratesAliasesInBatchesAndKeepsRepoScope(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t, ctx)

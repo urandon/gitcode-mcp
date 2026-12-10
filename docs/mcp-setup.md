@@ -50,7 +50,10 @@ kinds include `issue`, `issue_comment`, `wiki`, `pull_request`, and
 matching records is not a request to sync or repair the cache.
 
 Both default to 20 results, accept explicit limits 1..100 and a nonnegative
-offset. Continue explicitly with `offset`; CLI `list` no longer treats an
+offset. Successful lists, searches, and standalone backlinks report
+`has_more`, `page_scope`, and `next_offset` when more rows are available.
+Reuse the same query and filters with the returned offset; a terminal page
+omits `next_offset`, even if it is full. CLI `list` no longer treats an
 omitted limit as an unbounded dump. Explicit zero/negative/excessive limits
 return `invalid_query`. Aggregate sync-status keeps its separate coverage
 contract and is not truncated by the source-list default.
@@ -63,6 +66,13 @@ hit's `id`). Pass that string value unchanged to `get_source` with the same
 `repo_id`; the displayed path is not a cache identity.
 Error envelopes differ: CLI uses `failure_class` and an exit code, while MCP
 uses JSON-RPC `error.data.code`.
+
+`cached_matches` covers the local matching records, including metadata-only
+queries and lexical fallbacks. `hybrid_candidate_window` covers the ranked
+candidates of the effective hybrid call only. Changing the offset can
+expand that window and change the fusion order; an exhausted hybrid window
+does not prove there are no other matches. Neither scope is a snapshot
+cursor or provider inventory: cache changes between calls can shift rows.
 
 ### Issue metadata selection
 

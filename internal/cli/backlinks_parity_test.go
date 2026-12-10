@@ -135,6 +135,33 @@ func TestBacklinksInvalidPaginationParity(t *testing.T) {
 	}
 }
 
+func TestSourceContinuationTransportParity(t *testing.T) {
+	svc := backlinksParityCache(t, 3)
+	for _, tc := range []struct {
+		tool  string
+		flags []string
+		args  map[string]any
+	}{
+		{"list_sources", []string{"list", "--limit", "1"}, map[string]any{"limit": 1}},
+		{"search_sources", []string{"search", "fixture", "--mode", "full_text", "--limit", "1"}, map[string]any{"query": "fixture", "mode": "full_text", "limit": 1}},
+		{"source_backlinks", []string{"backlinks", "ISSUE-00", "--limit", "1"}, map[string]any{"id": "ISSUE-00", "limit": 1}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			cliJSON, exit := parityCLI(t, svc, tc.flags)
+			mcpJSON, code := parityMCP(t, svc, tc.tool, tc.args)
+			var cliPage, mcpPage service.SourcePageContinuation
+			if exit != 0 || code != "" || json.Unmarshal(cliJSON, &cliPage) != nil || json.Unmarshal(mcpJSON, &mcpPage) != nil ||
+				!reflect.DeepEqual(cliPage, mcpPage) || !cliPage.HasMore || cliPage.NextOffset == nil || *cliPage.NextOffset != 1 || cliPage.PageScope != "cached_matches" {
+				t.Fatalf("page continuation differs or is missing (CLI exit %d, MCP code %s)", exit, code)
+			}
+			cliText, exit := parityCLIFormat(t, svc, tc.flags, "text")
+			if exit != 0 || !strings.Contains(string(cliText), "page_scope=cached_matches has_more=true next_offset=1") {
+				t.Fatalf("CLI text continuation missing: %s", cliText)
+			}
+		})
+	}
+}
+
 func TestBacklinksDefaultDoesNotTruncateEmbeddedSourceRecord(t *testing.T) {
 	svc := backlinksParityCache(t, 25)
 	page, err := svc.GetBacklinks(context.Background(), service.GetBacklinksRequest{RepoID: "fixture", AliasType: "remote", AliasID: "target"})
