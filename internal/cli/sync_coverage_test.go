@@ -90,11 +90,12 @@ func TestForegroundSyncIncompleteCoverageParity(t *testing.T) {
 						}
 					}
 					var result struct {
-						TraversalStatus string `json:"traversal_status"`
-						StopReason      string `json:"stop_reason"`
-						Continuation    string `json:"continuation"`
-						SuccessCount    int    `json:"success_count"`
-						FailureCount    int    `json:"failure_count"`
+						TraversalStatus string                      `json:"traversal_status"`
+						StopReason      string                      `json:"stop_reason"`
+						Continuation    string                      `json:"continuation"`
+						SuccessCount    int                         `json:"success_count"`
+						FailureCount    int                         `json:"failure_count"`
+						ForegroundWork  *service.ForegroundSyncWork `json:"foreground_work"`
 					}
 					if json.Unmarshal(raw, &result) != nil {
 						t.Fatal("invalid sync receipt")
@@ -111,6 +112,9 @@ func TestForegroundSyncIncompleteCoverageParity(t *testing.T) {
 					}
 					if !comments && (result.SuccessCount != 1 || result.FailureCount != 1) {
 						t.Fatal("sibling failure lost committed success or failure evidence")
+					}
+					if !comments && (result.ForegroundWork == nil || result.ForegroundWork.SuccessCount != 1 || result.ForegroundWork.FailureCount != 1 || result.ForegroundWork.NextAction != "inspect_stop_and_failures_before_retry" || len(result.ForegroundWork.Collections) != 2) {
+						t.Fatal("foreground receipt did not preserve the selected sibling work and failure")
 					}
 					if comments {
 						sources, err := store.ListSources(ctx, cache.SourceFilter{RepoID: "fixture", Kind: "pr_comment"})

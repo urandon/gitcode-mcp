@@ -299,6 +299,7 @@ type rpcError struct {
 }
 
 type errorData struct {
+	ForegroundWork       *service.ForegroundSyncWork   `json:"foreground_work,omitempty"`
 	Effects              *capability.OnboardingEffects `json:"effects,omitempty"`
 	IssueReadback        *gitcode.IssueUpdateReadback  `json:"issue_readback,omitempty"`
 	Observation          *observability.QueryError     `json:"observation,omitempty"`
@@ -842,8 +843,8 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "sync_live",
-		Description: "Synchronize selected collections explicitly. No selectors chooses configured issues/wiki scopes; explicit unavailable scopes fail before fetch. Foreground omission is a bounded preview: one slice, per_page 100, no hidden full backfill; inspect traversal_status, stop_reason and continuation. Supply max_pages/max_records to expand from head or use durable daemon maintenance. Exact remote_alias and daemon jobs retain their separate contracts.",
-		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured repository id.", MinLength: 1}, "issues": {Type: "boolean", Description: "Backfill primary issue records and enqueue secondary comment coverage."}, "wiki": {Type: "boolean", Description: "Sync wiki pages."}, "comments": {Type: "boolean", Description: "Compatibility selector resolved from its target: issue:N selects issue comments and pr:N selects pull request comments."}, "issue_comments": {Type: "boolean", Description: "Drain the durable issue comment sync queue."}, "pr_comments": {Type: "boolean", Description: "Sync pull request comments; combine with remote_alias=pr:N for one cached PR."}, "pulls": {Type: "boolean", Description: "Sync pull requests."}, "remote_alias": {Type: "string", Description: "Exact issue/wiki/PR alias; combine pr:N with pr_comments=true for a bounded single-PR discussion refresh."}, "daemon": {Type: "boolean", Description: "Start collection sync as a service-owned job."}, "detach": {Type: "boolean", Description: "Return immediately after starting the service-owned sync job."}, "idempotency_key": {Type: "string", Description: "Idempotency key."}, "max_pages": {Type: "integer", Description: "Collection-only maximum pages to sync; conflicts with remote_alias.", Minimum: float64Ptr(1)}, "max_records": {Type: "integer", Description: "Collection-only maximum records or queued comments to process; conflicts with remote_alias.", Minimum: float64Ptr(1)}, "per_page": {Type: "integer", Description: "Collection-only records per page; conflicts with remote_alias.", Minimum: float64Ptr(1), Maximum: float64Ptr(100), Default: 100.0}}, Required: []string{"repo_id"}},
+		Description: "Synchronize selected collections explicitly. No selectors chooses configured issues/wiki scopes; unavailable scopes fail before fetch. Foreground omission previews one slice (per_page 100). Check traversal_status, stop_reason and foreground_work: pages_listed is not HTTP attempts. max_pages is a traversal budget, not a network cap. For a bounded result, call sync_live again with the same selectors and explicit bounds; it restarts from head. Complete describes the selected traversal only. Exact aliases and daemon jobs have separate contracts.",
+		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured repository id.", MinLength: 1}, "issues": {Type: "boolean", Description: "Backfill primary issue records and enqueue secondary comment coverage."}, "wiki": {Type: "boolean", Description: "Sync wiki pages."}, "comments": {Type: "boolean", Description: "Compatibility selector resolved from its target: issue:N selects issue comments and pr:N selects pull request comments."}, "issue_comments": {Type: "boolean", Description: "Drain the durable issue comment sync queue."}, "pr_comments": {Type: "boolean", Description: "Sync pull request comments; combine with remote_alias=pr:N for one cached PR."}, "pulls": {Type: "boolean", Description: "Sync pull requests."}, "remote_alias": {Type: "string", Description: "Exact issue/wiki/PR alias; combine pr:N with pr_comments=true for a bounded single-PR discussion refresh."}, "daemon": {Type: "boolean", Description: "Start collection sync as a service-owned job."}, "detach": {Type: "boolean", Description: "Return immediately after starting the service-owned sync job."}, "idempotency_key": {Type: "string", Description: "Idempotency key."}, "max_pages": {Type: "integer", Description: "Collection traversal budget, not an HTTP request cap. Known issue pages may not spend it. Conflicts with remote_alias.", Minimum: float64Ptr(1)}, "max_records": {Type: "integer", Description: "Collection-only maximum records or queued comments to process; conflicts with remote_alias.", Minimum: float64Ptr(1)}, "per_page": {Type: "integer", Description: "Collection-only records per page, not a count of network calls; conflicts with remote_alias.", Minimum: float64Ptr(1), Maximum: float64Ptr(100), Default: 100.0}}, Required: []string{"repo_id"}},
 	},
 	{
 		Name:        "index_repo",
@@ -2830,9 +2831,10 @@ func mcpDiagnostic(err error) (diagnostics.Diagnostic, bool) {
 }
 
 type domainErrorContext struct {
-	Operation string
-	RepoID    string
-	Subsystem string
+	Operation      string
+	RepoID         string
+	Subsystem      string
+	ForegroundWork *service.ForegroundSyncWork
 }
 
 func (s *Server) writeDomainError(id *json.RawMessage, err error) {
@@ -2841,6 +2843,7 @@ func (s *Server) writeDomainError(id *json.RawMessage, err error) {
 
 func (s *Server) writeOperationalError(id *json.RawMessage, err error, ctx domainErrorContext) {
 	data := classifyDomainError(err, ctx)
+	data.ForegroundWork = ctx.ForegroundWork
 	data.IssueReadback = gitcode.IssueReadbackFromError(err)
 	var writeErr service.ErrWriteFailure
 	if errors.As(err, &writeErr) && writeErr.WritePhase != "" {

@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
+
+	"gitcode-mcp/internal/diagnostics"
 )
 
 const DefaultForegroundSyncPerPage = 100
@@ -37,6 +40,87 @@ func ForegroundSyncContext(ctx context.Context) (context.Context, context.Cancel
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, DefaultForegroundSyncTimeout)
+}
+
+// ForegroundSyncWork separates requested limits, the scope of traversal
+// evidence, and actual adapter transport attempts. A list page is not a
+// RoundTrip; a retry or failed attempt might not produce any page at all.
+type ForegroundSyncWork struct {
+	Mode             string   `json:"mode"`
+	PerPage          int      `json:"per_page"`
+	MaxPages         int      `json:"max_pages"`
+	MaxRecords       int      `json:"max_records"`
+	IssuePRListPages int      `json:"issue_pr_list_page_limit,omitempty"`
+	CoverageScope    string   `json:"coverage_scope"`
+	TraversalStatus  string   `json:"traversal_status,omitempty"`
+	StopReason       string   `json:"stop_reason,omitempty"`
+	NextAction       string   `json:"next_action,omitempty"`
+	Collections      []string `json:"collections"`
+	PagesListed      int      `json:"pages_listed"`
+	RecordsListed    int      `json:"records_listed"`
+	SuccessCount     int      `json:"success_count"`
+	FailureCount     int      `json:"failure_count"`
+	diagnostics.ForegroundHTTPCounts
+}
+
+func CollectForegroundSyncWork(ctx context.Context, req BulkSyncRequest, collections []string) (context.Context, func(*SyncResourcesResult, error) *ForegroundSyncWork) {
+	ctx, witness := diagnostics.WithForegroundHTTPWitness(ctx)
+	work := ForegroundSyncWork{Mode: "explicit_bounds", PerPage: req.PerPage, CoverageScope: "selected_traversal", Collections: append([]string{}, collections...)}
+	if bounds := req.Bounds; bounds != nil {
+		work.MaxPages, work.MaxRecords, work.IssuePRListPages = bounds.MaxPages, bounds.MaxRecords, bounds.MaxListPages
+		if bounds.MaxListPages > 0 {
+			work.Mode = "preview"
+		}
+	}
+	return ctx, func(result *SyncResourcesResult, syncErr error) *ForegroundSyncWork {
+		out := work
+		out.ForegroundHTTPCounts = witness.Counts()
+		if result != nil {
+			out.TraversalStatus, out.StopReason = result.TraversalStatus, result.StopReason
+			out.PagesListed, out.RecordsListed = result.PagesListed, result.RecordsListed
+			out.SuccessCount, out.FailureCount = result.SuccessCount, max(result.FailureCount, len(result.Failures))
+			switch result.TraversalStatus {
+			case "bounded":
+				out.NextAction = "restart_same_selection_from_head_with_explicit_bounds"
+			case "", "complete":
+			default:
+				out.NextAction = "inspect_stop_and_failures_before_retry"
+			}
+		}
+		var partial *PartialSyncError
+		if errors.As(syncErr, &partial) && partial != nil {
+			out.SuccessCount = max(out.SuccessCount, partial.SuccessCount)
+			out.FailureCount = max(out.FailureCount, partial.FailureCount, len(partial.Errors))
+		}
+		if syncErr != nil || out.FailureCount > 0 {
+			out.NextAction = "inspect_stop_and_failures_before_retry"
+		}
+		return &out
+	}
+}
+
+func (w *ForegroundSyncWork) Text() string {
+	if w == nil {
+		return ""
+	}
+	text := fmt.Sprintf("sync_work=%s per_page=%d max_pages=%d max_records=%d list_http_attempts=%d parent_comments_http_attempts=%d other_http_attempts=%d pages_listed=%d records_listed=%d success_count=%d failure_count=%d coverage_scope=%s",
+		w.Mode, w.PerPage, w.MaxPages, w.MaxRecords, w.ListHTTPAttempts, w.ParentCommentsHTTPAttempts, w.OtherHTTPAttempts, w.PagesListed, w.RecordsListed, w.SuccessCount, w.FailureCount, w.CoverageScope)
+	if w.IssuePRListPages > 0 {
+		text += fmt.Sprintf(" issue_pr_list_page_limit=%d", w.IssuePRListPages)
+	}
+	if w.TraversalStatus != "" {
+		text += " traversal_status=" + w.TraversalStatus
+	}
+	if w.StopReason != "" {
+		text += " stop_reason=" + w.StopReason
+	}
+	if w.NextAction != "" {
+		text += " next_action=" + w.NextAction
+	}
+	if len(w.Collections) > 0 {
+		text += " selection=" + strings.Join(w.Collections, ",")
+	}
+	return text
 }
 
 // MergeSyncTraversal retains bounded/partial evidence when a transport combines

@@ -32,6 +32,28 @@ func TestForegroundSyncPolicy(t *testing.T) {
 	}
 }
 
+func TestForegroundSyncWorkFailureOverridesBoundedReplay(t *testing.T) {
+	req, err := ForegroundSyncRequest("fixture", "", 0, 3, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, receipt := CollectForegroundSyncWork(context.Background(), req, []string{"wiki"})
+	bounded := &SyncResourcesResult{PagesListed: 2, RecordsListed: 3, TraversalStatus: "bounded", StopReason: "max_records"}
+	if work := receipt(bounded, nil); work.NextAction != "restart_same_selection_from_head_with_explicit_bounds" {
+		t.Fatalf("healthy bounded traversal did not offer permitted expansion: %+v", work)
+	}
+	for _, syncErr := range []error{context.DeadlineExceeded, errors.New("later collection unavailable"), &PartialSyncError{FailureCount: 1}} {
+		work := receipt(bounded, syncErr)
+		if work.NextAction != "inspect_stop_and_failures_before_retry" || work.TraversalStatus != "bounded" || work.PagesListed != 2 || work.RecordsListed != 3 {
+			t.Fatalf("receipt lost partial traversal work or suggested immediate replay: %+v", work)
+		}
+	}
+	bounded.FailureCount = 1
+	if work := receipt(bounded, nil); work.NextAction != "inspect_stop_and_failures_before_retry" || work.FailureCount != 1 {
+		t.Fatalf("returned resource failures did not take priority: %+v", work)
+	}
+}
+
 func TestForegroundSyncContextBudget(t *testing.T) {
 	start := time.Now()
 	ctx, cancel := ForegroundSyncContext(context.Background())

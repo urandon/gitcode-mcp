@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gitcode-mcp/internal/cache"
+	"gitcode-mcp/internal/capability"
 	"gitcode-mcp/internal/gitcode"
 	"gitcode-mcp/internal/mcp"
 	"gitcode-mcp/internal/service"
@@ -37,6 +38,7 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 				calls := []int{}
 				var callsMu sync.Mutex
 				var failTail atomic.Bool
+				var failHead atomic.Bool
 				observed := func() []int { callsMu.Lock(); defer callsMu.Unlock(); return append([]int(nil), calls...) }
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != http.MethodGet || r.URL.Path != "/api/v5/repos/owner/repo/"+collection {
@@ -52,7 +54,7 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					callsMu.Lock()
 					calls = append(calls, page)
 					callsMu.Unlock()
-					if page == 2 && failTail.Load() {
+					if page == 2 && failTail.Load() || page == 1 && failHead.Load() {
 						w.WriteHeader(http.StatusForbidden)
 						return
 					}
@@ -72,6 +74,10 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					t.Fatal("adapter setup failed")
 				}
 				svc := &budgetLiveService{service.NewWithClient(store, client)}
+				syncOnly, err := capability.CompilePolicy(false, capability.PolicyLayer{Source: "machine", Specification: &capability.Specification{Ceiling: capability.Rule{Allow: []string{"repo_status", "sync_live"}}}})
+				if err != nil {
+					t.Fatal(err)
+				}
 				for _, step := range []struct {
 					name     string
 					expand   bool
@@ -85,14 +91,20 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					{"cached prefix preview", false, false, 1, 1, "bounded", 100},
 					{"failed expansion retains prefix", true, true, 2, 1, "partial", 100},
 					{"explicit expansion", true, false, 2, 2, "complete", 120},
+					{"all known explicit expansion", true, false, 2, 2, "complete", 120},
 				} {
 					failTail.Store(step.fail)
 					before := len(observed())
+					maxPages := 2
+					if step.name == "explicit expansion" && collection == "issues" {
+						maxPages = 1 // The unchanged first page does not consume the issue budget.
+					}
 					var raw json.RawMessage
+					var wire strings.Builder
 					if transport == "CLI" {
 						args := []string{"sync", "--" + collection, "--progress", "off"}
 						if step.expand {
-							args = append(args, "--max-pages", "2")
+							args = append(args, "--max-pages", strconv.Itoa(maxPages))
 						}
 						var exit int
 						raw, exit = parityCLI(t, svc, args)
@@ -102,22 +114,25 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					} else {
 						args := map[string]any{collection: true}
 						if step.expand {
-							args["max_pages"] = 2
+							args["max_pages"] = maxPages
 						}
 						var code string
 						raw, code = parityMCPCall(t, "sync_live", args, func(in io.Reader, out io.Writer) *mcp.Server {
-							return mcp.NewWithToolAccess(in, out, io.Discard, svc, nil, mcp.ToolAccessWrite)
+							srv := mcp.NewWithToolAccess(in, io.MultiWriter(out, &wire), io.Discard, svc, nil, mcp.ToolAccessWrite)
+							srv.SetCapabilityPolicy(syncOnly)
+							return srv
 						})
 						if code != "" {
 							t.Fatalf("%s MCP dispatch failed: %s", step.name, code)
 						}
 					}
 					var result struct {
-						TraversalStatus string `json:"traversal_status"`
-						StopReason      string `json:"stop_reason"`
-						PagesListed     int    `json:"pages_listed"`
-						RecordsListed   int    `json:"records_listed"`
-						Continuation    string `json:"continuation"`
+						TraversalStatus string                      `json:"traversal_status"`
+						StopReason      string                      `json:"stop_reason"`
+						PagesListed     int                         `json:"pages_listed"`
+						RecordsListed   int                         `json:"records_listed"`
+						Continuation    string                      `json:"continuation"`
+						ForegroundWork  *service.ForegroundSyncWork `json:"foreground_work"`
 					}
 					if json.Unmarshal(raw, &result) != nil {
 						t.Fatal("invalid sync result")
@@ -125,6 +140,31 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 					requests := observed()
 					if len(requests)-before != step.calls || result.PagesListed != step.pages || result.TraversalStatus != step.coverage {
 						t.Fatalf("%s calls=%d pages=%d coverage=%s", step.name, len(requests)-before, result.PagesListed, result.TraversalStatus)
+					}
+					work := result.ForegroundWork
+					if work == nil || work.ListHTTPAttempts != uint64(step.calls) || work.ParentCommentsHTTPAttempts != 0 || work.OtherHTTPAttempts != 0 || work.PerPage != 100 || work.CoverageScope != "selected_traversal" || len(work.Collections) != 1 || work.Collections[0] != collection || work.PagesListed != result.PagesListed || work.RecordsListed != result.RecordsListed {
+						t.Fatalf("foreground receipt did not match observed list work: %+v", work)
+					}
+					if !step.expand && (work.Mode != "preview" || work.MaxPages != 1 || work.IssuePRListPages != 1 || work.NextAction != "restart_same_selection_from_head_with_explicit_bounds") {
+						t.Fatalf("preview receipt: %+v", work)
+					}
+					if step.expand && (work.Mode != "explicit_bounds" || work.MaxPages != maxPages || work.IssuePRListPages != 0) {
+						t.Fatalf("explicit receipt: %+v", work)
+					}
+					if step.fail && work.NextAction != "inspect_stop_and_failures_before_retry" || step.coverage == "complete" && work.NextAction != "" {
+						t.Fatalf("unsafe continuation: %+v", work)
+					}
+					if transport == "MCP" {
+						var response struct {
+							Result struct {
+								Content []struct {
+									Text string `json:"text"`
+								} `json:"content"`
+							} `json:"result"`
+						}
+						if json.Unmarshal([]byte(wire.String()), &response) != nil || len(response.Result.Content) != 1 || !strings.Contains(response.Result.Content[0].Text, work.Text()) || strings.Contains(response.Result.Content[0].Text, "maintenance") {
+							t.Fatal("MCP text receipt drifts from structured narrow-role continuation")
+						}
 					}
 					if step.coverage != "complete" && (result.Continuation == "" || result.StopReason == "end_of_collection") {
 						t.Fatal("bounded preview omitted continuation or claimed complete coverage")
@@ -145,8 +185,56 @@ func TestForegroundSyncHTTPBudgetParity(t *testing.T) {
 						t.Fatal("preview used an unsafe provider page cursor")
 					}
 				}
+				if transport == "CLI" {
+					args := []string{"sync", "--" + collection, "--progress", "off", "--details"}
+					raw, exit := parityCLI(t, svc, args)
+					var detailed service.SyncResourcesResult
+					if exit != 0 || json.Unmarshal(raw, &detailed) != nil || detailed.ForegroundWork == nil || detailed.ForegroundWork.ListHTTPAttempts != 1 {
+						t.Fatal("detailed CLI JSON did not retain the foreground receipt")
+					}
+					raw, exit = parityCLIFormat(t, svc, args, "text")
+					if exit != 0 || !strings.Contains(string(raw), "sync_work=preview") || !strings.Contains(string(raw), "list_http_attempts=1") {
+						t.Fatal("detailed CLI text did not retain the foreground receipt")
+					}
+					failHead.Store(true)
+					raw, exit = parityCLI(t, svc, args)
+					var failed struct {
+						ForegroundWork *service.ForegroundSyncWork `json:"foreground_work"`
+						FailureGroups  []struct {
+							StatusCode int `json:"status_code"`
+							Count      int `json:"count"`
+						} `json:"failure_groups"`
+						FailureDetails []struct {
+							SourceID string `json:"source_id"`
+						} `json:"failure_details"`
+					}
+					if exit == 0 || json.Unmarshal(raw, &failed) != nil || failed.ForegroundWork == nil || failed.ForegroundWork.ListHTTPAttempts != 1 || failed.ForegroundWork.TraversalStatus != "partial" || failed.ForegroundWork.FailureCount != 1 || failed.ForegroundWork.PagesListed != 0 || len(failed.FailureGroups) != 1 || failed.FailureGroups[0].Count != 1 || failed.FailureGroups[0].StatusCode != http.StatusForbidden || len(failed.FailureDetails) != 1 || failed.FailureDetails[0].SourceID == "" {
+						t.Fatal("total CLI failure did not emit a machine-readable attempted-work receipt")
+					}
+				}
 			})
 		}
+	}
+}
+
+func TestForegroundSyncErrorDetailsAreBoundedAndDoNotIncludeProviderText(t *testing.T) {
+	failures := make([]service.ResourceError, 21)
+	for i := range failures {
+		failures[i] = service.ResourceError{SourceID: "ISSUE-42", RemoteType: "issue", FailureClass: "failure", Endpoint: "fixture-endpoint", Message: "fixture-provider-message"}
+	}
+	payload := map[string]any{}
+	addForegroundSyncFailures(payload, failures, true)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Groups  []syncFailureGroupSummary `json:"failure_groups"`
+		Details []json.RawMessage         `json:"failure_details"`
+		Omitted int                       `json:"failure_details_omitted"`
+	}
+	if json.Unmarshal(data, &result) != nil || len(result.Groups) != 1 || result.Groups[0].Count != 21 || len(result.Details) != 20 || result.Omitted != 1 || strings.Contains(string(data), "fixture-endpoint") || strings.Contains(string(data), "fixture-provider-message") {
+		t.Fatal("total-failure receipt dropped aggregate evidence or leaked unrestricted provider detail")
 	}
 }
 

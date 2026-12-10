@@ -666,12 +666,23 @@ durable cache identity when available.
 Before `add_pr_review_comment` performs a POST, it requires the parent `PR-<number>` record in the selected cache. A missing parent returns typed `parent_pr_not_cached` with an MCP-first targeted-sync remediation (`sync_live` with `pulls=true` and `remote_alias=pr:N`) plus the CLI fallback; no audit claim or provider write has occurred. Retry the review write with the same idempotency key after syncing `pr:N`.
 
 Foreground collection `sync_live` and CLI `sync` share page size 100 (explicit
-`per_page`: 1–100). Omitting both max bounds, or setting both to zero, requests
-one bounded slice per selected collection, not unlimited backfill. Actual issue
-and PR list pages are capped at one, including an unchanged cached prefix.
-`traversal_status`, `stop_reason`, list counters, and `continuation` distinguish
-successful partial coverage from a proven complete tail. Continue with explicit
-larger bounds or durable maintenance; repeating the preview is not a cursor.
+`per_page`: 1–100). For a one-slice preview, call
+`sync_live({repo_id:"example-owner/example-repo", issues:true})` or run
+`gitcode-mcp sync --repo example-owner/example-repo --issues`. Omit both max
+bounds (or set both to zero). The preview caps logical issue/PR list pages at
+one per selected collection, not HTTP attempts. An explicit `max_pages:1` can
+read more list pages when issue revisions are already cached.
+
+Inspect `traversal_status`, `stop_reason`, and `foreground_work`. It reports
+the selection, effective limits, primary list HTTP attempts (including
+failures/retries), and separate parent-comment and other HTTP attempts. Neither
+`pages_listed` nor `per_page` caps total network requests. Wiki tree/body work
+and per-parent discussion reads can require additional calls. A bounded stop
+offers the same permitted tool/selection with explicit bounds; it restarts
+from the head and is not a cursor. Inspect failures before retrying; ask the
+operator if policy denies sync. `complete` speaks only about the selected
+traversal/frontier, not all remote data.
+
 A caller deadline is preserved; without one, foreground collection work has a
 30-second operation budget. Exact targets and daemon stages retain their own
 contracts. See [Cache And Sync Model](cache-and-sync-model.md).
