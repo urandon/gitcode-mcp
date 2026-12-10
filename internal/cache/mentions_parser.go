@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -47,10 +48,11 @@ func extractMentions(body string, bodyBytes int64) ([]mentionLocator, string) {
 		return nil, limit
 	}
 	doc := mentionMarkdown.Parse(text.NewReader([]byte(body)))
+	uris := mentionURISpans(body)
 	seen := map[mentionLocator]struct{}{}
 	var result []mentionLocator
 	brackets := 0
-	rawCode := ""
+	rawCode := mentionCodeRegion{}
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -59,17 +61,17 @@ func extractMentions(body string, bodyBytes int64) ([]mentionLocator, string) {
 		case *ast.Link, *ast.Image, *ast.AutoLink, *ast.CodeSpan, *ast.CodeBlock, *ast.FencedCodeBlock, *ast.HTMLBlock:
 			return ast.WalkSkipChildren, nil
 		case *ast.Paragraph, *ast.Heading, *ast.TextBlock:
-			brackets, rawCode = 0, ""
+			brackets, rawCode = 0, mentionCodeRegion{}
 		case *ast.RawHTML:
 			if v.Segments.Len() > 0 {
 				first, last := v.Segments.At(0), v.Segments.At(v.Segments.Len()-1)
 				rawCode = mentionHTMLCode(rawCode, body[first.Start:last.Stop])
 			}
 		case *ast.Text:
-			if rawCode != "" || v.IsRaw() {
+			if rawCode.depth != 0 || v.IsRaw() {
 				return ast.WalkContinue, nil
 			}
-			more := scanMentionText(body, v.Segment.Start, v.Segment.Stop, &brackets, func(ref mentionLocator) bool {
+			more := scanMentionText(body, v.Segment.Start, v.Segment.Stop, uris, &brackets, func(ref mentionLocator) bool {
 				if _, duplicate := seen[ref]; duplicate {
 					return true
 				}
@@ -106,7 +108,12 @@ func mentionParagraphPrefix(body string) string {
 	return body[:lastBlank]
 }
 
-func mentionHTMLCode(open, tag string) string {
+type mentionCodeRegion struct {
+	name  string
+	depth int
+}
+
+func mentionHTMLCode(open mentionCodeRegion, tag string) mentionCodeRegion {
 	if !strings.HasPrefix(tag, "<") || !strings.HasSuffix(tag, ">") {
 		return open
 	}
@@ -119,37 +126,36 @@ func mentionHTMLCode(open, tag string) string {
 		}
 	}
 	s = strings.ToLower(s)
-	if open != "" {
-		if closing && s == open {
-			return ""
+	if open.depth != 0 {
+		if s == open.name {
+			if closing {
+				open.depth--
+			} else if (s == "code" || s == "pre") && !strings.HasSuffix(tag, "/>") {
+				open.depth++
+			}
 		}
 		return open
 	}
 	if !closing && !strings.HasSuffix(tag, "/>") {
 		switch s {
 		case "code", "pre", "script", "style":
-			return s
+			return mentionCodeRegion{name: s, depth: 1}
 		}
 	}
-	return ""
+	return mentionCodeRegion{}
 }
 
 // Scan plain AST text, but validate a candidate against original bytes on
 // either side. An AST node boundary is not a bare-mention boundary.
-func scanMentionText(body string, start, stop int, brackets *int, add func(mentionLocator) bool) bool {
+func scanMentionText(body string, start, stop int, uris []mentionSpan, brackets *int, add func(mentionLocator) bool) bool {
+	uri := sort.Search(len(uris), func(i int) bool { return uris[i].end > start })
 	for i := start; i < stop; {
-		b := body[i]
-		if *brackets == 0 && mentionURLPrefix(body[i:stop]) && mentionBoundaryBefore(body, i) {
-			for i < stop {
-				r, size := utf8.DecodeRuneInString(body[i:stop])
-				if unicode.IsSpace(r) {
-					break
-				}
-				i += size
-			}
-			continue
+		for uri < len(uris) && i >= uris[uri].end {
+			uri++
 		}
-		if *brackets == 0 && (b == '#' || b == '!') && mentionBoundaryBefore(body, i) {
+		inURI := uri < len(uris) && i >= uris[uri].start
+		b := body[i]
+		if !inURI && *brackets == 0 && (b == '#' || b == '!') && mentionBoundaryBefore(body, i) {
 			end := i + 1
 			for end < stop && body[end] >= '0' && body[end] <= '9' {
 				end++
@@ -168,7 +174,10 @@ func scanMentionText(body string, start, stop int, brackets *int, add func(menti
 			i = end
 			continue
 		}
-		if b == '[' && !mentionEscaped(body, i) {
+		// URI masking must not consume an outer literal bracket delimiter.
+		// Only track brackets inside a URI when already inside a bracketed
+		// expression; that also balances an inner IPv6 host.
+		if b == '[' && (!inURI || *brackets > 0) && !mentionEscaped(body, i) {
 			(*brackets)++
 		} else if b == ']' && *brackets > 0 && !mentionEscaped(body, i) {
 			(*brackets)--
@@ -176,6 +185,43 @@ func scanMentionText(body string, start, stop int, brackets *int, add func(menti
 		i++
 	}
 	return true
+}
+
+type mentionSpan struct{ start, end int }
+
+// Find URI tokens on original bytes, not individual AST text nodes. Markdown
+// emphasis can split a raw URL at * or _, including just before a fragment.
+func mentionURISpans(body string) []mentionSpan {
+	var out []mentionSpan
+	for token := 0; token < len(body); {
+		r, n := utf8.DecodeRuneInString(body[token:])
+		if unicode.IsSpace(r) {
+			token += n
+			continue
+		}
+		end := token + n
+		for end < len(body) {
+			r, n := utf8.DecodeRuneInString(body[end:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			end += n
+		}
+		for i := token; i < end; i++ {
+			if i > token {
+				prev, _ := utf8.DecodeLastRuneInString(body[token:i])
+				if !strings.ContainsRune("({[<\"'«‘“*_=:;,", prev) {
+					continue
+				}
+			}
+			if mentionURLPrefix(body[i:end]) {
+				out = append(out, mentionSpan{i, end})
+				break
+			}
+		}
+		token = end
+	}
+	return out
 }
 
 func mentionEscapesStart(body string, i int) int {
@@ -225,7 +271,7 @@ func mentionURLPrefix(tail string) bool {
 	if len(tail) == 0 || !asciiLetter(tail[0]) {
 		return false
 	}
-	for i := 1; i < min(len(tail), 32); i++ {
+	for i := 1; i < len(tail); i++ {
 		b := tail[i]
 		if b == ':' {
 			return strings.HasPrefix(tail[i:], "://")

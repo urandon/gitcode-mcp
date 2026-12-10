@@ -62,7 +62,12 @@ func TestMentionMarkdownContainersAndMultilineLinks(t *testing.T) {
 		{"indented-code", "    #31\n\nBare #33"},
 		{"multiline-html-comment", "before <!-- comment\n#31\n--> and bare #33"},
 		{"inline-html-code", "before <code>#31</code> and bare #33"},
+		{"nested-html-code", "before <code><code>x</code> #31 still code</code> and bare #33"},
 		{"source-offset-boundaries", "owner/repo**#31** https://example.invalid/(#32) and bare #33"},
+		{"url-crosses-underscore-node", "https://example.invalid/_(#31)_ and bare #33"},
+		{"url-crosses-emphasis-node", "https://example.invalid/*(#31)* and bare #33"},
+		{"wrapped-url-prefix", "*https://example.invalid/(#31)* and bare #33"},
+		{"url-does-not-consume-bracket", "[text https://[::1]/(#31)] and bare #33"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
