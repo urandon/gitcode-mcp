@@ -496,12 +496,15 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "get_source",
-		Description: "Get a cached source record by stable id.",
+		Description: "Read a cached source by stable id. Default: bounded body, no embedded links. Continue with body_page.next_body_offset; use source_backlinks for incoming links.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
-				"repo_id": {Type: "string", Description: "Configured repository id.", MinLength: 1},
-				"id":      {Type: "string", Description: "Stable source id or record alias.", MinLength: 1},
+				"repo_id":     {Type: "string", Description: "Configured repository id.", MinLength: 1},
+				"id":          {Type: "string", Description: "Stable source id or record alias.", MinLength: 1},
+				"view":        {Type: "string", Description: "Use full only for the legacy unbounded body and embedded links.", Enum: []string{service.CachedReadBounded, service.CachedReadFull}, Default: service.CachedReadBounded},
+				"body_offset": {Type: "integer", Description: "UTF-8 byte offset from body_page.next_body_offset.", Minimum: float64Ptr(0)},
+				"max_bytes":   detailByteSchema(),
 			},
 			Required: []string{"repo_id", "id"},
 		},
@@ -812,8 +815,16 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "list_pr_discussions",
-		Description: "List cached pull request review discussions with explicit replyability and provider reply targets.",
-		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured repository id.", MinLength: 1}, "number": {Type: "integer", Description: "Pull request number.", Minimum: float64Ptr(1)}, "unresolved_only": {Type: "boolean", Description: "Only include unresolved or unknown-resolution discussions."}}, Required: []string{"repo_id", "number"}},
+		Description: "Page cached pull request discussion metadata and reply targets. Continue with next_offset; use get_source with each needed comment's source_id to read its body. A partial thread is not complete.",
+		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{
+			"repo_id":         {Type: "string", Description: "Configured repository id.", MinLength: 1},
+			"number":          {Type: "integer", Description: "Pull request number.", Minimum: float64Ptr(1)},
+			"unresolved_only": {Type: "boolean", Description: "Only include unresolved or unknown-resolution discussions."},
+			"view":            {Type: "string", Description: "Use full only for the legacy unbounded discussions with all cached comment bodies.", Enum: []string{service.CachedReadBounded, service.CachedReadFull}, Default: service.CachedReadBounded},
+			"limit":           {Type: "integer", Description: "Maximum comments, not threads.", Minimum: float64Ptr(1), Maximum: float64Ptr(100), Default: 20.0},
+			"offset":          {Type: "integer", Description: "Comment offset, as returned by next_offset.", Minimum: float64Ptr(0)},
+			"max_bytes":       detailByteSchema(),
+		}, Required: []string{"repo_id", "number"}},
 	},
 	{
 		Name:        "sync_live",
@@ -1320,8 +1331,26 @@ func (s *Server) callSearchSources(ctx context.Context, id *json.RawMessage, arg
 }
 
 type getSourceArgs struct {
-	RepoID string `json:"repo_id"`
-	ID     string `json:"id"`
+	RepoID     string `json:"repo_id"`
+	ID         string `json:"id"`
+	View       string `json:"view,omitempty"`
+	BodyOffset int    `json:"body_offset,omitempty"`
+	MaxBytes   *int   `json:"max_bytes,omitempty"`
+}
+
+func detailByteSchema() schemaProp {
+	return schemaProp{Type: "integer", Description: "Maximum compact JSON result bytes in the bounded view, excluding the transport envelope.", Minimum: float64Ptr(service.MinDetailBytes), Maximum: float64Ptr(service.MaxDetailBytes), Default: float64(service.DefaultDetailBytes)}
+}
+
+func detailInt(value *int) int {
+	if value == nil {
+		return 0
+	}
+	// Service uses zero for omission. An explicitly supplied zero is invalid.
+	if *value == 0 {
+		return -1
+	}
+	return *value
 }
 
 func (s *Server) callGetSource(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
@@ -1339,7 +1368,7 @@ func (s *Server) callGetSource(ctx context.Context, id *json.RawMessage, args js
 		return
 	}
 
-	result, err := s.svc.GetSource(ctx, service.GetSourceRequest{RepoID: a.RepoID, ID: a.ID})
+	result, err := s.svc.GetSource(ctx, service.GetSourceRequest{RepoID: a.RepoID, ID: a.ID, View: service.CachedReadView(a.View), BodyOffset: a.BodyOffset, MaxBytes: detailInt(a.MaxBytes)})
 	if err != nil {
 		s.writeOperationalError(id, err, domainErrorContext{Operation: "get_source", RepoID: a.RepoID})
 		return
@@ -1351,6 +1380,9 @@ func (s *Server) callGetSource(ctx context.Context, id *json.RawMessage, args js
 	}
 	if result.IssueNumber > 0 {
 		text = fmt.Sprintf("stable_source_id=%s issue_number=%d\n\n%s", result.StableSourceID, result.IssueNumber, text)
+	}
+	if result.BodyPage != nil {
+		text = result.BodyPage.Text() + "Use source_backlinks for incoming links.\n\n" + text
 	}
 
 	s.writeToolResult(id, toolCallResult{
@@ -2275,6 +2307,10 @@ type listPRDiscussionsArgs struct {
 	RepoID         string `json:"repo_id"`
 	Number         int    `json:"number"`
 	UnresolvedOnly bool   `json:"unresolved_only,omitempty"`
+	View           string `json:"view,omitempty"`
+	Limit          *int   `json:"limit,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
+	MaxBytes       *int   `json:"max_bytes,omitempty"`
 }
 
 func (s *Server) callListPRDiscussions(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
@@ -2291,12 +2327,15 @@ func (s *Server) callListPRDiscussions(ctx context.Context, id *json.RawMessage,
 		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "positive pull request number is required"})
 		return
 	}
-	result, err := s.svc.ListPRDiscussions(ctx, service.PRDiscussionRequest{RepoID: a.RepoID, Number: a.Number, UnresolvedOnly: a.UnresolvedOnly})
+	result, err := s.svc.ListPRDiscussions(ctx, service.PRDiscussionRequest{RepoID: a.RepoID, Number: a.Number, UnresolvedOnly: a.UnresolvedOnly, View: service.CachedReadView(a.View), Limit: detailInt(a.Limit), Offset: a.Offset, MaxBytes: detailInt(a.MaxBytes)})
 	if err != nil {
 		s.writeOperationalError(id, err, domainErrorContext{Operation: "list_pr_discussions", RepoID: a.RepoID})
 		return
 	}
 	text := fmt.Sprintf("repo_id=%s pr=%d discussions=%d", result.RepoID, result.Number, len(result.Discussions))
+	if result.SourcePageContinuation != nil {
+		text = result.BoundedText()
+	}
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
 }
 

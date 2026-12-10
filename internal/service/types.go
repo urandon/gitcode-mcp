@@ -232,10 +232,13 @@ type SearchRepairStatus struct {
 }
 
 type GetSourceRequest struct {
-	RepoID    string `json:"repo_id"`
-	ID        string `json:"id,omitempty"`
-	AliasType string `json:"alias_type,omitempty"`
-	AliasID   string `json:"alias_id,omitempty"`
+	RepoID     string `json:"repo_id"`
+	ID         string `json:"id,omitempty"`
+	AliasType  string `json:"alias_type,omitempty"`
+	AliasID    string `json:"alias_id,omitempty"`
+	View       string `json:"view,omitempty"`
+	BodyOffset int    `json:"body_offset,omitempty"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
 }
 
 type SourceRecord struct {
@@ -254,6 +257,7 @@ type SourceRecord struct {
 	Links          []LinkResult     `json:"links"`
 	Backlinks      []BacklinkResult `json:"backlinks,omitempty"`
 	UpdatedAt      time.Time        `json:"updated_at"`
+	BodyPage       *SourceBodyPage  `json:"body_page,omitempty"`
 }
 
 type ListSourcesRequest struct {
@@ -1182,9 +1186,15 @@ type PRDiscussionRequest struct {
 	RepoID         string `json:"repo_id"`
 	Number         int    `json:"number"`
 	UnresolvedOnly bool   `json:"unresolved_only,omitempty"`
+	View           string `json:"view,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
+	MaxBytes       int    `json:"max_bytes,omitempty"`
 }
 
 type PRDiscussionsResult struct {
+	*SourcePageContinuation
+	BodiesOmitted  bool           `json:"bodies_omitted,omitempty"`
 	RepoID         string         `json:"repo_id"`
 	Number         int            `json:"number"`
 	UnresolvedOnly bool           `json:"unresolved_only,omitempty"`
@@ -1206,6 +1216,10 @@ type PRDiscussion struct {
 	EndLine                int               `json:"end_line,omitempty"`
 	Position               *PRReviewPosition `json:"position,omitempty"`
 	Comments               []PRReviewComment `json:"comments"`
+	CommentOffset          *int              `json:"comment_offset,omitempty"`
+	CachedCommentCount     *int              `json:"cached_comment_count,omitempty"`
+	Partial                bool              `json:"partial,omitempty"`
+	RootCommentID          string            `json:"root_comment_id,omitempty"`
 }
 
 type PRReviewComment struct {
@@ -1214,6 +1228,7 @@ type PRReviewComment struct {
 	DiscussionID     string             `json:"discussion_id,omitempty"`
 	Kind             string             `json:"kind"`
 	Body             string             `json:"body"`
+	BodyUnavailable  bool               `json:"body_unavailable,omitempty"`
 	Author           string             `json:"author"`
 	Path             string             `json:"path,omitempty"`
 	Line             int                `json:"line,omitempty"`

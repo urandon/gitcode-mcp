@@ -215,6 +215,9 @@ type options struct {
 	limit                        int
 	limitSet                     bool
 	offset                       int
+	readView                     string
+	bodyOffset                   int
+	detailBytes                  int
 	lineStart                    int
 	lineEnd                      int
 	cachePath                    string
@@ -790,6 +793,14 @@ func parseOptions(command string, args []string) (options, []string, error) {
 	flags.StringVar(&opts.repositoryPath, "repository-path", "", "local Git repository path for explicit source registration")
 	flags.IntVar(&opts.limit, "limit", 0, "result limit")
 	flags.IntVar(&opts.offset, "offset", 0, "result offset")
+	switch command {
+	case "get":
+		flags.IntVar(&opts.bodyOffset, "body-offset", 0, "UTF-8 byte offset from next_body_offset")
+		fallthrough
+	case "pr-discussions", "pr-review-discussions":
+		flags.StringVar(&opts.readView, "view", service.CachedReadBounded, "cached read view: bounded or full")
+		flags.IntVar(&opts.detailBytes, "max-bytes", 0, "maximum compact JSON bytes for bounded reads (default 16384)")
+	}
 	flags.IntVar(&opts.lineStart, "line-start", 0, "snippet start line")
 	flags.IntVar(&opts.lineEnd, "line-end", 0, "snippet end line")
 	flags.StringVar(&opts.cachePath, "cache-path", "", "cache database path")
@@ -936,12 +947,19 @@ func parseOptions(command string, args []string) (options, []string, error) {
 		switch current.Name {
 		case "limit":
 			opts.limitSet = true
+		case "max-bytes":
+			if opts.detailBytes == 0 {
+				opts.detailBytes = -1
+			}
 		case "body":
 			opts.bodySet = true
 		case "body-file":
 			opts.bodyFileSet = true
 		}
 	})
+	if (command == "pr-discussions" || command == "pr-review-discussions") && opts.limitSet && opts.limit == 0 {
+		return opts, nil, service.ErrInvalidQuery{Field: "limit", Message: "limit must be between 1 and 100"}
+	}
 	if (len(opts.filterLabels) > 0 || opts.labelsMatch != "" || opts.titleContains != "") && command != "list" && command != "search" && command != "search_sources" {
 		return opts, nil, service.ErrInvalidQuery{Field: "filters", Message: "metadata query filters are supported only by list/search"}
 	}
@@ -2599,7 +2617,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 		if !ok {
 			return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "id", Message: "id is required"})
 		}
-		result, err := svc.GetSource(ctx, service.GetSourceRequest{RepoID: opts.repo, ID: id})
+		result, err := svc.GetSource(ctx, service.GetSourceRequest{RepoID: opts.repo, ID: id, View: service.CachedReadView(opts.readView), BodyOffset: opts.bodyOffset, MaxBytes: opts.detailBytes})
 		if err != nil {
 			return writeError(stderr, opts.format, err)
 		}
@@ -2698,7 +2716,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 		}
 		return 0
 	case "pr-discussions", "pr-review-discussions":
-		result, err := svc.ListPRDiscussions(ctx, service.PRDiscussionRequest{RepoID: opts.repo, Number: opts.number, UnresolvedOnly: opts.unresolvedOnly})
+		result, err := svc.ListPRDiscussions(ctx, service.PRDiscussionRequest{RepoID: opts.repo, Number: opts.number, UnresolvedOnly: opts.unresolvedOnly, View: service.CachedReadView(opts.readView), Limit: opts.limit, Offset: opts.offset, MaxBytes: opts.detailBytes})
 		if err != nil {
 			return writeError(stderr, opts.format, err)
 		}
@@ -4273,6 +4291,9 @@ func renderListText(w io.Writer, result service.ListSourcesResult) {
 }
 
 func renderGetText(w io.Writer, result service.SourceRecord) {
+	if result.BodyPage != nil {
+		fmt.Fprint(w, result.BodyPage.Text())
+	}
 	fmt.Fprintf(w, "repo_id: %s\nid: %s\nstable_source_id: %s\n", result.RepoID, result.ID, result.StableSourceID)
 	if result.IssueNumber > 0 {
 		fmt.Fprintf(w, "issue_number: %d\n", result.IssueNumber)
@@ -4348,6 +4369,10 @@ func renderStaleIndexText(w io.Writer, result service.StaleIndexResult) {
 }
 
 func renderPRDiscussionsText(w io.Writer, result service.PRDiscussionsResult) {
+	if result.SourcePageContinuation != nil {
+		fmt.Fprint(w, result.BoundedText())
+		return
+	}
 	fmt.Fprintf(w, "repo_id: %s\npull_request: %d\ndiscussions: %d\n", result.RepoID, result.Number, len(result.Discussions))
 	for _, discussion := range result.Discussions {
 		resolved := "unknown"
@@ -5701,10 +5726,13 @@ func printCommandHelp(command string, w io.Writer) {
 		fmt.Fprintln(w, "  --cache-path PATH cache database path")
 		fmt.Fprintln(w, "  --format FORMAT   output format (text, json)")
 	case "get":
-		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO ID\n\n", command)
-		fmt.Fprintln(w, "Retrieve a full source record by id.")
+		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO [--body-offset N] [--max-bytes N] ID\n\n", command)
+		fmt.Fprintln(w, "Read a bounded cached source body by id; use backlinks to page incoming links.")
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo REPO       repository id")
+		fmt.Fprintln(w, "  --body-offset N   UTF-8 byte offset from next_body_offset")
+		fmt.Fprintln(w, "  --max-bytes N     compact JSON budget (default 16384, range 1024..65536)")
+		fmt.Fprintln(w, "  --view full       explicit legacy unbounded record and embedded links")
 		fmt.Fprintln(w, "  --cache-path PATH cache database path")
 		fmt.Fprintln(w, "  --format FORMAT   output format (text, json)")
 	case "backlinks":
@@ -5803,12 +5831,16 @@ func printCommandHelp(command string, w io.Writer) {
 		fmt.Fprintln(w, "  --cache-path PATH   cache database path")
 		fmt.Fprintln(w, "  --format FORMAT     output format (text, json)")
 	case "pr-discussions", "pr-review-discussions":
-		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO --number N [--unresolved-only]\n\n", command)
-		fmt.Fprintln(w, "List cached pull request review discussions grouped by discussion thread.")
+		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO --number N [--limit N] [--offset N] [--max-bytes N] [--unresolved-only]\n\n", command)
+		fmt.Fprintln(w, "Page cached discussion metadata by comment; use get with source_id to read a body.")
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo REPO         repository id (required)")
 		fmt.Fprintln(w, "  --number N          pull request number (required)")
 		fmt.Fprintln(w, "  --unresolved-only   only include unresolved or unknown-resolution discussions")
+		fmt.Fprintln(w, "  --limit N           comment limit (default 20, range 1..100)")
+		fmt.Fprintln(w, "  --offset N          continue with next_offset")
+		fmt.Fprintln(w, "  --max-bytes N       compact JSON budget (default 16384, range 1024..65536)")
+		fmt.Fprintln(w, "  --view full         explicit legacy unbounded discussions and bodies")
 		fmt.Fprintln(w, "  --cache-path PATH   cache database path")
 		fmt.Fprintln(w, "  --format FORMAT     output format (text, json)")
 	case "cache":

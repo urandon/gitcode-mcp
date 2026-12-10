@@ -34,7 +34,14 @@ ON CONFLICT(repo_id, source_id) DO UPDATE SET pr_number = excluded.pr_number, co
 }
 
 func (s *SQLiteStore) ListPRReviewComments(ctx context.Context, filter PRReviewCommentFilter) ([]PRReviewComment, error) {
-	query := `SELECT repo_id, source_id, pr_number, comment_id, discussion_id, review_kind, author, path, line, start_line, end_line, position, original_position, resolved, resolvable, parent_id, created_at, updated_at FROM pr_review_comments WHERE (? = '' OR repo_id = ?) AND (? = 0 OR pr_number = ?) AND (? = '' OR source_id = ?) ORDER BY pr_number, created_at, comment_id`
+	sourceMissing := "0"
+	if filter.CheckSourceAvailability {
+		// Indexed repo-scoped existence only. Old disk caches may still have
+		// useful review metadata after the source row is gone.
+		sourceMissing = `NOT EXISTS (SELECT 1 FROM sources s WHERE s.repo_id = c.repo_id AND s.id = c.source_id)`
+	}
+	query := `SELECT repo_id, source_id, pr_number, comment_id, discussion_id, review_kind, author, path, line, start_line, end_line, position, original_position, resolved, resolvable, parent_id, created_at, updated_at, ` + sourceMissing +
+		` FROM pr_review_comments c WHERE (? = '' OR repo_id = ?) AND (? = 0 OR pr_number = ?) AND (? = '' OR source_id = ?) ORDER BY pr_number, created_at, comment_id`
 	rows, err := s.db.QueryContext(ctx, query, filter.RepoID, filter.RepoID, filter.PRNumber, filter.PRNumber, filter.SourceID, filter.SourceID)
 	if err != nil {
 		return nil, err
@@ -44,7 +51,7 @@ func (s *SQLiteStore) ListPRReviewComments(ctx context.Context, filter PRReviewC
 	for rows.Next() {
 		var comment PRReviewComment
 		var resolvedRaw, resolvableRaw, createdRaw, updatedRaw string
-		if err := rows.Scan(&comment.RepoID, &comment.SourceID, &comment.PRNumber, &comment.CommentID, &comment.DiscussionID, &comment.ReviewKind, &comment.Author, &comment.Path, &comment.Line, &comment.StartLine, &comment.EndLine, &comment.Position, &comment.OriginalPosition, &resolvedRaw, &resolvableRaw, &comment.ParentID, &createdRaw, &updatedRaw); err != nil {
+		if err := rows.Scan(&comment.RepoID, &comment.SourceID, &comment.PRNumber, &comment.CommentID, &comment.DiscussionID, &comment.ReviewKind, &comment.Author, &comment.Path, &comment.Line, &comment.StartLine, &comment.EndLine, &comment.Position, &comment.OriginalPosition, &resolvedRaw, &resolvableRaw, &comment.ParentID, &createdRaw, &updatedRaw, &comment.SourceMissing); err != nil {
 			return nil, err
 		}
 		comment.Resolved = decodeNullableBool(resolvedRaw)
