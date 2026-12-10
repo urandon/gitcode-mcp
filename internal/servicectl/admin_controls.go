@@ -726,6 +726,8 @@ func adminControlError(err error) error {
 	if coded, ok := err.(interface{ DiagnosticCode() string }); ok {
 		code := coded.DiagnosticCode()
 		switch code {
+		case "fts_projection_incomplete":
+			return controlError(http.StatusConflict, code, "The local full-text index is incomplete.", "Ask the operator to run gitcode-mcp index for this repository and cache, then compare again. Search Lab does not repair indexes.")
 		case "repository_docs_provider_boundary_blocked":
 			return controlError(http.StatusConflict, code, "Repository documentation indexing requires a local embedding boundary.", "Configure or select an indexing profile whose provider data_boundary is local_process or local_network, then retry.")
 		case "conflict_details_unavailable":

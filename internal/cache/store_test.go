@@ -1309,16 +1309,6 @@ func TestMinimumReplacementCacheState(t *testing.T) {
 		if !reflect.DeepEqual(visibleSearchResults(results), visibleSearchResults(fallbackResults)) {
 			t.Fatalf("visible search results differ\nfts=%#v\nfallback=%#v", visibleSearchResults(results), visibleSearchResults(fallbackResults))
 		}
-		if _, err := store.db.ExecContext(ctx, `DELETE FROM fts_index WHERE repo_id = ?`, "fixture-a"); err != nil {
-			t.Fatalf("delete fts_index returned error: %v", err)
-		}
-		repaired, err := store.SearchSources(ctx, SearchQuery{Query: "backlog", Limit: 5})
-		if err != nil {
-			t.Fatalf("repaired SearchSources returned error: %v", err)
-		}
-		if !reflect.DeepEqual(visibleSearchResults(results), visibleSearchResults(repaired)) {
-			t.Fatalf("repaired visible search results differ\nbefore=%#v\nafter=%#v", visibleSearchResults(results), visibleSearchResults(repaired))
-		}
 	}
 
 	readyTasks, err := store.ListSources(ctx, SourceFilter{Kind: "task", Status: "ready"})

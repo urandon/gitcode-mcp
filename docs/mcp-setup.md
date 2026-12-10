@@ -522,7 +522,7 @@ Tools are available in both transport modes. Read-only mode lists the cache/read
 | `update_page` | Update a live wiki page through the audited write lifecycle |
 | `delete_page` | Delete a live wiki page through the audited write lifecycle |
 | `add_label` | Add a label to a live issue through the audited write lifecycle |
-| `index_repo` | Build or refresh the local cache index |
+| `index_repo` | Build or refresh the local cache index, including explicit full-text repair; local write only |
 | `auth_status` | Report redacted credential presence and source metadata |
 | `doctor` | Report structured server health diagnostics |
 

@@ -206,7 +206,7 @@ ON CONFLICT(repo_id, id) DO UPDATE SET kind = excluded.kind, path = excluded.pat
 
 func upsertSearchProjectionTx(ctx context.Context, tx *sql.Tx, source Source, useFTS bool) error {
 	if !useFTS {
-		return nil
+		return execTx(ctx, tx, `INSERT OR IGNORE INTO fts_projection_dirty(repo_id) VALUES (?)`, source.RepoID)
 	}
 	if err := execTx(ctx, tx, `DELETE FROM fts_index WHERE repo_id = ? AND source_id = ?`, source.RepoID, source.ID); err != nil {
 		return err
@@ -390,18 +390,21 @@ func (s *SQLiteStore) searchSourcesFallback(ctx context.Context, query SearchQue
 }
 
 func (s *SQLiteStore) searchSourcesFTS(ctx context.Context, query SearchQuery) ([]SearchResult, error) {
-	if err := s.repairSearchProjection(ctx, query.RepoID); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+	dirty, err := ftsProjectionDirty(ctx, tx, query.RepoID, s.trackFTSReadiness)
+	if err != nil {
+		return nil, err
+	}
+	if dirty {
+		return nil, ErrFTSProjectionIncomplete{}
+	}
 	needle := normalizeSearchQuery(query.Query)
-	match := ftsMatchQuery(needle)
-	predicates, args := sourcePredicates("s.", query.Status, query.TitleContains, query.Labels, query.LabelsMatch)
-	base := []any{query.RepoID, query.RepoID, query.Kind, query.Kind, query.Provenance, query.Provenance, match}
-	rows, err := s.db.QueryContext(ctx, `SELECT s.repo_id, s.id, s.path, s.title, s.body, s.provenance, s.updated_at
-FROM fts_index f
-JOIN sources s ON s.repo_id = f.repo_id AND s.id = f.source_id
-WHERE (? = '' OR s.repo_id = ?) AND (? = '' OR s.kind = ?) AND (? = '' OR s.provenance = ?) AND fts_index MATCH ?
-`+predicates+` ORDER BY s.repo_id, s.id, s.path`, append(base, args...)...)
+	statement, args := ftsSearchStatement(query, needle)
+	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -409,42 +412,15 @@ WHERE (? = '' OR s.repo_id = ?) AND (? = '' OR s.kind = ?) AND (? = '' OR s.prov
 	return scanSearchResults(rows, needle, query)
 }
 
-func (s *SQLiteStore) repairSearchProjection(ctx context.Context, repoID string) (err error) {
-	var missing int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*)
-FROM sources s
-WHERE (? = '' OR s.repo_id = ?)
-  AND NOT EXISTS (SELECT 1 FROM fts_index f WHERE f.repo_id = s.repo_id AND f.source_id = s.id)`, repoID, repoID).Scan(&missing); err != nil {
-		return err
-	}
-	if missing == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer txRollbackOnError(tx, &err)
-	rows, err := tx.QueryContext(ctx, `SELECT repo_id, id, path, title, body FROM sources s
-WHERE (? = '' OR s.repo_id = ?)
-  AND NOT EXISTS (SELECT 1 FROM fts_index f WHERE f.repo_id = s.repo_id AND f.source_id = s.id)`, repoID, repoID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var source Source
-		if err = rows.Scan(&source.RepoID, &source.ID, &source.Path, &source.Title, &source.Body); err != nil {
-			return err
-		}
-		if err = upsertSearchProjectionTx(ctx, tx, source, true); err != nil {
-			return err
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	return tx.Commit()
+func ftsSearchStatement(query SearchQuery, needle string) (string, []any) {
+	match := ftsMatchQuery(needle)
+	predicates, args := sourcePredicates("s.", query.Status, query.TitleContains, query.Labels, query.LabelsMatch)
+	base := []any{query.RepoID, query.RepoID, query.Kind, query.Kind, query.Provenance, query.Provenance, match}
+	return `SELECT s.repo_id, s.id, s.path, s.title, s.body, s.provenance, s.updated_at
+FROM fts_index f
+JOIN sources s ON s.repo_id = f.repo_id AND s.id = f.source_id
+WHERE (? = '' OR s.repo_id = ?) AND (? = '' OR s.kind = ?) AND (? = '' OR s.provenance = ?) AND fts_index MATCH ?
+` + predicates + ` ORDER BY s.repo_id, s.id, s.path`, append(base, args...)
 }
 
 func scanSearchResults(rows *sql.Rows, needle string, query SearchQuery) ([]SearchResult, error) {

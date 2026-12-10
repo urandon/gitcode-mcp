@@ -22,6 +22,7 @@ type Store interface {
 	BackfillMentions(context.Context, string, int) (MentionBackfillResult, error)
 	ListSources(context.Context, SourceFilter) ([]Source, error)
 	SearchSources(context.Context, SearchQuery) ([]SearchResult, error)
+	RepairSearchProjection(context.Context, string, bool) error
 	ReconcileChildSources(context.Context, string, string, string, []string) error
 	UpsertPRReviewComment(context.Context, PRReviewComment) error
 	ListPRReviewComments(context.Context, PRReviewCommentFilter) ([]PRReviewComment, error)

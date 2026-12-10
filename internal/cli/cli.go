@@ -4916,6 +4916,10 @@ func diagnosticContext(plan startupPlan, err error) diagnostics.CommandContext {
 }
 
 func failureClass(err error) string {
+	var incompleteFTS cache.ErrFTSProjectionIncomplete
+	if errors.As(err, &incompleteFTS) {
+		return incompleteFTS.DiagnosticCode()
+	}
 	var parentMissing service.ErrParentPRNotCached
 	if errors.As(err, &parentMissing) {
 		return parentMissing.DiagnosticCode()
