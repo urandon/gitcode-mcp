@@ -1779,6 +1779,14 @@ func (s *Service) Index(ctx context.Context, req OperationRequest) (OperationRes
 	if err != nil {
 		return OperationResult{}, err
 	}
+	ctx, release, err := s.acquireBulkWriter(ctx, repoID, "index")
+	if err != nil {
+		return OperationResult{}, err
+	}
+	defer release()
+	if err := s.store.RepairSearchProjection(ctx, repoID, operationMode(req.Mode) == "full"); err != nil {
+		return OperationResult{}, err
+	}
 	sources, err := s.store.ListSources(ctx, cache.SourceFilter{RepoID: repoID})
 	if err != nil {
 		if isCacheNotFound(err) {

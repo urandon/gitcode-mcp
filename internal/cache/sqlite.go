@@ -18,17 +18,18 @@ import (
 )
 
 type SQLiteStore struct {
-	db               *sql.DB
-	useFTS           bool
-	forceNoFTS       bool
-	cachePath        string
-	lockPath         string
-	cacheRef         string
-	ephemeralLock    bool
-	memoryAnchorDB   *sql.DB
-	memoryAnchorConn *sql.Conn
-	closeOnce        sync.Once
-	closeErr         error
+	db                *sql.DB
+	useFTS            bool
+	trackFTSReadiness bool
+	forceNoFTS        bool
+	cachePath         string
+	lockPath          string
+	cacheRef          string
+	ephemeralLock     bool
+	memoryAnchorDB    *sql.DB
+	memoryAnchorConn  *sql.Conn
+	closeOnce         sync.Once
+	closeErr          error
 }
 
 type LockHandle struct {
@@ -124,9 +125,11 @@ func newSQLiteStore(ctx context.Context, dataSourceName string, forceNoFTS bool)
 		}
 	}
 	useFTS := !forceNoFTS && detectFTS5(ctx, db)
-	store.useFTS = useFTS
 	if dataSourceName == ":memory:" {
 		if err := runMigrations(ctx, db, useFTS); err != nil {
+			return nil, err
+		}
+		if err := store.configureFTS(ctx, useFTS, currentSchemaVersion); err != nil {
 			return nil, err
 		}
 		store.loadCacheRef(ctx)
@@ -141,6 +144,9 @@ func newSQLiteStore(ctx context.Context, dataSourceName string, forceNoFTS bool)
 		return nil, &SchemaVersionError{Compat: compat}
 	}
 	if compat.DetectedVersion == compat.ExpectedVersion {
+		if err := store.configureFTS(ctx, useFTS, compat.DetectedVersion); err != nil {
+			return nil, err
+		}
 		store.loadCacheRef(ctx)
 		initialized = true
 		return store, nil
@@ -154,6 +160,9 @@ func newSQLiteStore(ctx context.Context, dataSourceName string, forceNoFTS bool)
 		return nil, err
 	}
 	if err := store.ReleaseWriter(context.Background(), lease); err != nil {
+		return nil, err
+	}
+	if err := store.configureFTS(ctx, useFTS, currentSchemaVersion); err != nil {
 		return nil, err
 	}
 	store.loadCacheRef(ctx)
@@ -192,8 +201,22 @@ func NewSQLiteReadOnlyStore(ctx context.Context, dataSourceName string) (*SQLite
 		_ = db.Close()
 		return nil, &SchemaVersionError{Compat: compat}
 	}
-	useFTS := detectFTS5(ctx, db)
-	return &SQLiteStore{db: db, useFTS: useFTS, forceNoFTS: false, cachePath: dataSourceName, lockPath: ""}, nil
+	store := &SQLiteStore{db: db, cachePath: dataSourceName}
+	if err := store.configureFTS(ctx, detectFTS5(ctx, db), compat.DetectedVersion); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *SQLiteStore) configureFTS(ctx context.Context, available bool, schemaVersion int) error {
+	s.trackFTSReadiness = schemaVersion >= ftsReadinessSchemaVersion
+	if !available {
+		return nil
+	}
+	var err error
+	s.useFTS, err = ftsTableExists(ctx, s.db)
+	return err
 }
 
 func sqliteReadOnlyDSN(dataSourceName string) (string, error) {

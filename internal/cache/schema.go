@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-const currentSchemaVersion = 22
+const currentSchemaVersion = ftsReadinessSchemaVersion
 const issueCommentSyncSchemaVersion = 16
 
 func CurrentSchemaVersion() int {
@@ -157,6 +157,7 @@ var migrations = []migration{
 	{version: 20, apply: applySyncCommitReceiptsMigration},
 	{version: 21, apply: applyMaintenanceLastSuccessMigration},
 	{version: mentionProjectionSchemaVersion, apply: applyMentionProjectionMigration},
+	{version: ftsReadinessSchemaVersion, apply: applyFTSReadinessMigration},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, ftsAvailable bool) error {
@@ -359,7 +360,7 @@ func applyInitialMigration(ctx context.Context, tx *sql.Tx, ftsAvailable bool) e
 		`CREATE INDEX IF NOT EXISTS idx_conflicts_source ON conflicts(repo_id, source_id)`,
 	}
 	if ftsAvailable {
-		statements = append(statements, `CREATE VIRTUAL TABLE IF NOT EXISTS fts_index USING fts5(repo_id UNINDEXED, source_id UNINDEXED, path UNINDEXED, title, body)`)
+		statements = append(statements, createFTSIndex)
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {

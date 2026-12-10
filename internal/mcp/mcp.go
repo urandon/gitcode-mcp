@@ -847,7 +847,7 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "index_repo",
-		Description: "Build or refresh the local index for a configured repository.",
+		Description: "Build or refresh local indexes for a configured repository, including explicit repair of an incomplete full-text index. Writes the local cache, never GitCode.",
 		InputSchema: inputSchema{Type: "object", Properties: map[string]schemaProp{"repo_id": {Type: "string", Description: "Configured repository id.", MinLength: 1}, "mode": {Type: "string", Description: "Index mode.", Default: "full"}, "strict": {Type: "boolean", Description: "Use strict indexing behavior."}}, Required: []string{"repo_id"}},
 	},
 	{
@@ -2876,6 +2876,7 @@ func classifyDomainError(err error, ctx domainErrorContext) *errorData {
 	var repoRequired service.ErrRepoRequired
 	var staleErr service.ErrStaleIndex
 	var linkErr service.ErrLinkCheckFailed
+	var incompleteFTS cache.ErrFTSProjectionIncomplete
 	var lockErr cache.ErrLockContention
 	var corruption cache.ErrCacheCorruption
 	var schemaErr *cache.SchemaVersionError
@@ -2910,6 +2911,10 @@ func classifyDomainError(err error, ctx domainErrorContext) *errorData {
 		data.Code = "stale_index"
 		data.Message = err.Error()
 		data.Remediation = remediationForRepo("call index_repo", data.RepoID, "gitcode-mcp index")
+	case errors.As(err, &incompleteFTS):
+		data.Code = incompleteFTS.DiagnosticCode()
+		data.Message = "the local full-text index is incomplete; no complete search result is available"
+		data.Remediation = "ask the operator to run gitcode-mcp index for the selected repository and cache, then retry; metadata-only listing is still available"
 	case errors.As(err, &linkErr):
 		data.Code = "link_check_failed"
 		data.Message = err.Error()
@@ -3018,7 +3023,7 @@ func domainErrorTitle(code string) string {
 	switch code {
 	case "missing_repository_binding":
 		return "Repository binding unavailable"
-	case "cache_empty", "cache_busy", "cache_owned", "cache_schema_blocked", "cache_corruption", "cache_unavailable", "migration_blocked":
+	case "cache_empty", "cache_busy", "cache_owned", "cache_schema_blocked", "cache_corruption", "cache_unavailable", "migration_blocked", "fts_projection_incomplete":
 		return "Cache operation failed"
 	case "service_unavailable":
 		return "Local service unavailable"

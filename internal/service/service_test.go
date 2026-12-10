@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,67 @@ func TestNewWithModeFixture(t *testing.T) {
 	}
 	if len(results.Results) == 0 {
 		t.Fatalf("fixture search_sources test returned no results")
+	}
+}
+
+func TestFullTextSearchIncompleteUntilExplicitIndex(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "cache.db")
+	store, err := cache.NewSQLiteStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const repo = "example-owner/fixture"
+	if err := store.AddRepository(ctx, cache.RepositoryBinding{RepoID: repo, Owner: "example-owner", Name: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSource(ctx, cache.Source{RepoID: repo, ID: "ISSUE-42", Kind: "issue", Path: "issues/42.md", Title: "Projection fixture", Body: "bounded lexical example", Status: "open", ContentHash: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var hasFTS bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'fts_index')`).Scan(&hasFTS); err != nil {
+		t.Fatal(err)
+	}
+	if !hasFTS {
+		t.Skip("bundled SQLite FTS5 unavailable")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM fts_index WHERE repo_id = ?`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO fts_projection_dirty (repo_id) VALUES (?)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(store)
+	q := SearchSourcesRequest{RepoID: repo, Query: "lexical", Kind: "issue", Mode: SearchModeFullText, Limit: 2}
+	var incomplete cache.ErrFTSProjectionIncomplete
+	if _, err := svc.SearchSources(ctx, q); !errors.As(err, &incomplete) {
+		t.Fatalf("full-text should explain the missing projection: %v", err)
+	}
+	meta := q
+	meta.Query, meta.Status = "", "open"
+	if got, err := svc.SearchSources(ctx, meta); err != nil || len(got.Results) != 1 {
+		t.Fatalf("metadata-only read is unaffected: results=%d err=%v", len(got.Results), err)
+	}
+	if _, err := svc.Index(ctx, OperationRequest{RepoID: repo}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.SearchSources(ctx, q)
+	if err != nil || len(got.Results) != 1 || got.Results[0].ID != "ISSUE-42" {
+		t.Fatalf("explicit local index did not restore the result: results=%d err=%v", len(got.Results), err)
 	}
 }
 
@@ -6717,6 +6779,10 @@ func (f *brokenStore) GetSourceBodyWindow(ctx context.Context, repoID, id string
 }
 func (f *brokenStore) BackfillMentions(context.Context, string, int) (cache.MentionBackfillResult, error) {
 	return cache.MentionBackfillResult{}, nil
+}
+
+func (f *brokenStore) RepairSearchProjection(context.Context, string, bool) error {
+	return nil
 }
 func (f *brokenStore) ListSources(context.Context, cache.SourceFilter) ([]cache.Source, error) {
 	out := make([]cache.Source, 0, len(f.sources))
