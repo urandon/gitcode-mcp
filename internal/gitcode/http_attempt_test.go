@@ -34,6 +34,60 @@ func TestHTTPAttemptWrapperPreservesLegacyCancellation(t *testing.T) {
 	}
 }
 
+func TestForegroundHTTPCountsWireAttemptsByPurpose(t *testing.T) {
+	client, err := NewHTTPClient(Config{BaseURL: "https://provider.invalid", MaxRetries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, witness := diagnostics.WithForegroundHTTPWitness(context.Background())
+	var issueList, parentComments, wikiDirectories, details int
+	client.client.Transport = attemptRoundTripper(func(req *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, "[]"
+		switch req.URL.Path {
+		case "/api/v5/repos/example-owner/example-repo/issues":
+			issueList++
+			if issueList == 1 {
+				status = http.StatusBadGateway
+			}
+		case "/api/v5/repos/example-owner/example-repo/issues/1/comments":
+			parentComments++
+		case "/api/v5/repos/example-owner/example-repo.wiki/contents":
+			wikiDirectories++
+		case "/api/v5/repos/example-owner/example-repo/issues/1":
+			details++
+			body = `{"id":"fixture","number":1,"title":"Fixture issue","state":"open"}`
+		default:
+			t.Error("unexpected fixture request")
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: req}, nil
+	})
+	owner, repo := "example-owner", "example-repo"
+	if _, err := client.ListIssues(ctx, IssueListRequest{Owner: owner, Repo: repo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ListIssueComments(ctx, IssueRequest{Owner: owner, Repo: repo, Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetIssue(ctx, IssueRequest{Owner: owner, Repo: repo, Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.listWikiEntries(ctx, owner, repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := client.ListIssues(cancelled, IssueListRequest{Owner: owner, Repo: repo}); !errors.Is(err, context.Canceled) {
+		t.Fatal("pre-dispatch cancellation was not retained")
+	}
+	if issueList != 2 || wikiDirectories != 1 || parentComments != 1 || details != 1 {
+		t.Fatalf("unexpected actual attempts: list=%d wiki=%d comments=%d other=%d", issueList, wikiDirectories, parentComments, details)
+	}
+	want := diagnostics.ForegroundHTTPCounts{ListHTTPAttempts: 3, ParentCommentsHTTPAttempts: 1, OtherHTTPAttempts: 1}
+	if got := witness.Counts(); got != want {
+		t.Fatalf("attempt classes differ from transport observation: got %+v want %+v", got, want)
+	}
+}
+
 func TestHTTPAttemptBoundaryBeforeAndInsideTransport(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

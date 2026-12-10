@@ -32,6 +32,9 @@ func TestCapabilityPolicyHidesAndRejectsBeforeBootstrap(t *testing.T) {
 			if resp.Error == nil || resp.Error.Data.Code != "tool_disabled_by_policy" {
 				t.Fatalf("%s did not fail before argument/bootstrap: %+v", name, resp.Error)
 			}
+			if name == "sync_live" && (!strings.Contains(resp.Error.Data.Remediation, "ask the operator") || resp.Error.Data.ForegroundWork != nil) {
+				t.Fatal("denied continuation must offer operator handoff, not pretend that sync ran")
+			}
 		}
 		resp := mcpObservationCall(t, h, "capability_policy_status", `{}`)
 		if resp.Error != nil {

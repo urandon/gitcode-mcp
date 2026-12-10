@@ -473,6 +473,7 @@ type SyncResult struct {
 }
 
 type SyncResourcesResult struct {
+	ForegroundWork     *ForegroundSyncWork       `json:"foreground_work,omitempty"`
 	Results            []SyncResult              `json:"results"`
 	SuccessCount       int                       `json:"success_count"`
 	FailureCount       int                       `json:"failure_count"`

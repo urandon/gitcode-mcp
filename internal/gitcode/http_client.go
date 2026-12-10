@@ -79,6 +79,7 @@ func (c *HTTPClient) ListIssues(ctx context.Context, req IssueListRequest) (Page
 		return Page[IssueSummary]{}, err
 	}
 	endpoint := listIssuesEndpoint(req.Owner, req.Repo)
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPList)
 	items, page, err := getPaged[IssueSummary](ctx, c, endpoint, issueListQuery(req), PageState{Page: req.Page, PerPage: req.PerPage})
 	if err != nil {
 		if !recoverableCollectionDecode(err) {
@@ -107,6 +108,7 @@ func (c *HTTPClient) ListIssueComments(ctx context.Context, req IssueRequest) (P
 		return Page[Comment]{}, err
 	}
 	endpoint := listIssueCommentsEndpoint(req.Owner, req.Repo, req.Number)
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPParentComments)
 	items, page, err := getPaged[Comment](ctx, c, endpoint, nil, PageState{})
 	if err != nil {
 		return Page[Comment]{}, err
@@ -121,6 +123,7 @@ func (c *HTTPClient) ListRepositoryIssueComments(ctx context.Context, req Reposi
 	page := firstPositive(req.Page, c.pagination.Page, 1)
 	perPage := firstPositive(req.PerPage, c.pagination.PerPage, 100)
 	endpoint := listRepositoryIssueCommentsEndpoint(req.Owner, req.Repo)
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPList)
 	values := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(perPage)}}
 	body, headers, err := c.getBytes(ctx, endpoint, values)
 	if err != nil {
@@ -149,6 +152,7 @@ func (c *HTTPClient) ListPRs(ctx context.Context, req PRListRequest) (Page[PullR
 		return Page[PullRequest]{}, err
 	}
 	endpoint := listPREndpoint(req.Owner, req.Repo)
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPList)
 	items, page, err := getPaged[PullRequest](ctx, c, endpoint, prListQuery(req), PageState{Page: req.Page, PerPage: req.PerPage})
 	if err != nil {
 		return Page[PullRequest]{}, err
@@ -173,6 +177,7 @@ func (c *HTTPClient) ListPRComments(ctx context.Context, req PRRequest) (Page[PR
 		return Page[PRComment]{}, err
 	}
 	endpoint := listPRCommentsEndpoint(req.Owner, req.Repo, req.Number)
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPParentComments)
 	items, page, err := getPaged[PRComment](ctx, c, endpoint, nil, PageState{})
 	if err != nil {
 		return Page[PRComment]{}, err
@@ -1254,6 +1259,7 @@ func (w *wikiTraversal) emitProgress(path string, page int, records int) {
 }
 
 func (c *HTTPClient) listWikiEntries(ctx context.Context, owner, repo, dir string) ([]WikiContentsEntry, error) {
+	ctx = diagnostics.WithForegroundHTTPKind(ctx, diagnostics.ForegroundHTTPList)
 	endpoint := wikiContentsRootEndpoint(owner, repo)
 	if dir != "" {
 		endpoint = wikiContentsPathEndpoint(owner, repo, dir)

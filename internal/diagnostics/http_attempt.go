@@ -24,6 +24,7 @@ func RecordHTTPAttempt(ctx context.Context) {
 	if witness, ok := ctx.Value(httpAttemptKey{}).(*HTTPAttemptWitness); ok {
 		witness.attempted.Store(true)
 	}
+	recordForegroundHTTPAttempt(ctx)
 }
 
 func (w *HTTPAttemptWitness) Attempted() bool { return w != nil && w.attempted.Load() }

@@ -171,6 +171,7 @@ type syncLiveCommentSelection struct {
 }
 
 type syncLiveResult struct {
+	ForegroundWork     *service.ForegroundSyncWork       `json:"foreground_work,omitempty"`
 	PagesListed        int                               `json:"pages_listed,omitempty"`
 	RecordsListed      int                               `json:"records_listed,omitempty"`
 	SkippedByWatermark int                               `json:"skipped_by_watermark,omitempty"`
@@ -339,6 +340,7 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 	}
 	ctx, cancel := service.ForegroundSyncContext(ctx)
 	defer cancel()
+	ctx, syncWork := service.CollectForegroundSyncWork(ctx, req, selected)
 	var syncErr error
 	var admissionErr error
 	runBulk := func(collection string, fn func(context.Context, service.BulkSyncRequest) (*service.SyncResourcesResult, error)) {
@@ -379,8 +381,9 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 			runBulk("pr_comments", s.svc.BulkSyncPRComments)
 		}
 	}
+	result.ForegroundWork = syncWork(&service.SyncResourcesResult{TraversalStatus: result.TraversalStatus, StopReason: result.StopReason})
 	if admissionErr != nil {
-		s.writeOperationalError(id, admissionErr, domainErrorContext{Operation: "sync_live", RepoID: a.RepoID})
+		s.writeOperationalError(id, admissionErr, domainErrorContext{Operation: "sync_live", RepoID: a.RepoID, ForegroundWork: result.ForegroundWork})
 		return
 	}
 	if syncErr != nil {
@@ -390,7 +393,7 @@ func (s *Server) callSyncLive(ctx context.Context, id *json.RawMessage, args jso
 			result.Diagnostics = append(result.Diagnostics, syncLifecycleDiagnostic(syncErr, "partial_sync", "sync_live completed with a partial failure"))
 		}
 	}
-	text := fmt.Sprintf("fresh_count=%d collections=%s", result.FreshCount, strings.Join(result.Collections, ","))
+	text := fmt.Sprintf("fresh_count=%d collections=%s pages_listed=%d records_listed=%d\n%s", result.FreshCount, strings.Join(result.Collections, ","), result.PagesListed, result.RecordsListed, result.ForegroundWork.Text())
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
 }
 

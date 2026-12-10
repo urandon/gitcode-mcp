@@ -2818,7 +2818,8 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 			return render(stdout, opts.format, result, renderSyncText)
 		}
 		if opts.issues || opts.wiki || opts.pulls || opts.comments || opts.issueComments || opts.prComments || (opts.id == "" && opts.input == "") {
-			if _, err := svc.ResolveSyncSelection(ctx, opts.repo, service.SyncSelection{Issues: opts.issues, Wiki: opts.wiki, Pulls: opts.pulls, IssueComments: opts.issueComments, PRComments: opts.comments || opts.prComments}); err != nil {
+			selection, err := svc.ResolveSyncSelection(ctx, opts.repo, service.SyncSelection{Issues: opts.issues, Wiki: opts.wiki, Pulls: opts.pulls, IssueComments: opts.issueComments, PRComments: opts.comments || opts.prComments})
+			if err != nil {
 				if ctx.Err() != nil {
 					return writeCommandError(stderr, opts.format, plan, diagnostics.RetainHTTPAttempt(ctx.Err(), false))
 				}
@@ -2830,6 +2831,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 			}
 			ctx, cancel := service.ForegroundSyncContext(ctx)
 			defer cancel()
+			ctx, syncWork := service.CollectForegroundSyncWork(ctx, req, selection.Collections())
 			started := time.Now().UTC()
 			progressCh, stopProgress := startSyncProgress(stderr, started, syncProgressMode(opts, stderr))
 			req.ProgressChan = progressCh
@@ -2839,10 +2841,20 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 			defer stopProgress()
 			var result *service.SyncResourcesResult
 			var syncErr error
-			if !opts.issues && !opts.wiki && !opts.pulls && !opts.comments && !opts.issueComments && !opts.prComments {
-				result, syncErr = svc.BulkSyncAll(ctx, req)
+			renderResult := func() int {
+				if result == nil && syncErr != nil {
+					result = &service.SyncResourcesResult{}
+					service.MergeSyncTraversal(result, nil, syncErr)
+				}
+				if result != nil {
+					result.ForegroundWork = syncWork(result)
+				}
 				stopProgress()
 				return renderSyncResources(stdout, stderr, opts.format, opts.details, result, syncErr, plan, started)
+			}
+			if !opts.issues && !opts.wiki && !opts.pulls && !opts.comments && !opts.issueComments && !opts.prComments {
+				result, syncErr = svc.BulkSyncAll(ctx, req)
+				return renderResult()
 			}
 			aggregate := &service.SyncResourcesResult{Results: []service.SyncResult{}, Failures: []service.ResourceError{}}
 			admissionFailed := false
@@ -2882,8 +2894,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 				result.SuccessCount = len(result.Results)
 				result.FailureCount = len(result.Failures)
 			}
-			stopProgress()
-			return renderSyncResources(stdout, stderr, opts.format, opts.details, result, syncErr, plan, started)
+			return renderResult()
 		}
 		return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "sync target", Message: "stable id or remote alias is required"})
 	case "cache":
@@ -3896,6 +3907,7 @@ func mergeSyncError(existing error, result *service.SyncResourcesResult, err err
 }
 
 type syncResourcesCompactSummary struct {
+	ForegroundWork     *service.ForegroundSyncWork       `json:"foreground_work,omitempty"`
 	Continuation       string                            `json:"continuation,omitempty"`
 	HTTPAttempted      *bool                             `json:"http_attempted,omitempty"`
 	Status             string                            `json:"status"`
@@ -3975,6 +3987,10 @@ func syncStatusCompactSummaryFromResult(result service.SyncStatusSummaryResult) 
 }
 
 func renderSyncResources(stdout, stderr io.Writer, format string, details bool, result *service.SyncResourcesResult, syncErr error, plan startupPlan, started time.Time) int {
+	var work *service.ForegroundSyncWork
+	if result != nil {
+		work = result.ForegroundWork
+	}
 	if syncErr != nil {
 		if partial, ok := syncErr.(*service.PartialSyncError); ok {
 			canonicalFailureClass := syncPartialFailureClass(plan, partial)
@@ -3992,6 +4008,7 @@ func renderSyncResources(stdout, stderr io.Writer, format string, details bool, 
 						for _, r := range result.Results {
 							renderSyncText(stdout, r)
 						}
+						renderForegroundSyncWork(stdout, work)
 					} else {
 						summary := syncResourcesSummary(result, partial, started)
 						summary.FailureClass = canonicalFailureClass
@@ -3999,20 +4016,22 @@ func renderSyncResources(stdout, stderr io.Writer, format string, details bool, 
 					}
 				}
 			}
-			if result != nil && len(result.Failures) > 0 {
+			// A foreground failure with no successful output emits a single
+			// JSON error receipt on stderr, not text followed by JSON.
+			if result != nil && len(result.Failures) > 0 && (format != "json" || result.SuccessCount > 0 || work == nil) {
 				for _, f := range result.Failures {
 					fmt.Fprintf(stderr, "sync: %s failed: %s\n", f.SourceID, f.Message)
 				}
 			}
 			if result == nil || result.SuccessCount == 0 {
-				return writeCommandError(stderr, format, plan, partial)
+				return writeCommandError(stderr, format, plan, partial, work)
 			}
 			if format != "json" && details && canonicalFailureClass != "" {
 				fmt.Fprintf(stderr, "failure_class: %s\n", canonicalFailureClass)
 			}
 			return 1
 		}
-		return writeCommandError(stderr, format, plan, syncErr)
+		return writeCommandError(stderr, format, plan, syncErr, work)
 	}
 	if result != nil {
 		if format == "json" {
@@ -4025,11 +4044,18 @@ func renderSyncResources(stdout, stderr io.Writer, format string, details bool, 
 			for _, r := range result.Results {
 				renderSyncText(stdout, r)
 			}
+			renderForegroundSyncWork(stdout, work)
 			return 0
 		}
 		renderSyncResourcesSummaryText(stdout, syncResourcesSummary(result, nil, started))
 	}
 	return 0
+}
+
+func renderForegroundSyncWork(w io.Writer, work *service.ForegroundSyncWork) {
+	if text := work.Text(); text != "" {
+		fmt.Fprintln(w, text)
+	}
 }
 
 func syncPartialFailureClass(plan startupPlan, err error) string {
@@ -4056,6 +4082,7 @@ func syncResourcesSummary(result *service.SyncResourcesResult, partial *service.
 		CompletedAt:        completed,
 	}
 	if result != nil {
+		summary.ForegroundWork = result.ForegroundWork
 		summary.SuccessCount = result.SuccessCount
 		summary.FailureCount = result.FailureCount
 		summary.PagesListed = result.PagesListed
@@ -4147,6 +4174,7 @@ func syncFailureGroups(failures []service.ResourceError) []syncFailureGroupSumma
 }
 
 func renderSyncResourcesSummaryText(w io.Writer, summary syncResourcesCompactSummary) {
+	defer renderForegroundSyncWork(w, summary.ForegroundWork)
 	fmt.Fprintf(w, "sync: %s success_count=%d failure_count=%d fetched=%d updated=%d inserted=%d skipped=%d conflicts=%d listed=%d fetched_detail=%d skipped_by_revision=%d deferred=%d zero_delta=%d elapsed=%s",
 		summary.Status,
 		summary.SuccessCount,
@@ -4639,7 +4667,7 @@ func writeError(stderr io.Writer, format string, err error) int {
 	return writeCommandError(stderr, format, startupPlan{}, err)
 }
 
-func writeCommandError(stderr io.Writer, format string, plan startupPlan, err error) int {
+func writeCommandError(stderr io.Writer, format string, plan startupPlan, err error, syncWork ...*service.ForegroundSyncWork) int {
 	code := exitCode(err)
 	failureClass := failureClass(err)
 	publicErr := err
@@ -4664,6 +4692,9 @@ func writeCommandError(stderr io.Writer, format string, plan startupPlan, err er
 	}
 	if format == "json" {
 		payload := map[string]any{"error": message, "exit_code": code, "failure_class": failureClass}
+		if len(syncWork) > 0 && syncWork[0] != nil {
+			payload["foreground_work"] = syncWork[0]
+		}
 		if readback := gitcode.IssueReadbackFromError(err); readback != nil {
 			payload["issue_readback"] = readback
 		}
@@ -4688,6 +4719,9 @@ func writeCommandError(stderr io.Writer, format string, plan startupPlan, err er
 		return code
 	}
 	fmt.Fprintln(stderr, message)
+	if len(syncWork) > 0 {
+		renderForegroundSyncWork(stderr, syncWork[0])
+	}
 	if readback := gitcode.IssueReadbackFromError(err); readback != nil {
 		fmt.Fprintf(stderr, "issue_readback: state=%s milestone_present=%t milestone_matches=%t\n", readback.State, readback.MilestonePresent, readback.MilestoneMatches)
 	}
@@ -5900,12 +5934,13 @@ func printCommandHelp(command string, w io.Writer) {
 		fmt.Fprintln(w, "  --daemon            start collection sync as a service-owned job and attach progress")
 		fmt.Fprintln(w, "  --detach            start collection sync as a service-owned job and return the job id")
 		fmt.Fprintln(w, "  --index             build index after sync")
-		fmt.Fprintln(w, "  --max-pages N       explicit collection coverage bound; expand from head, never a raw page cursor")
+		fmt.Fprintln(w, "  --max-pages N       traversal budget, not an HTTP request cap; an unchanged issue prefix can take more list calls")
 		fmt.Fprintln(w, "  --max-records N     explicit collection record/work bound")
 		fmt.Fprintln(w, "  --per-page N        collection-only records per page, 1..100 (default 100)")
 		fmt.Fprintln(w, "  Foreground omission is one bounded slice; inspect traversal_status/stop_reason/continuation.")
 		fmt.Fprintln(w, "  No collection selectors: configured issues/wiki scopes only; explicit unavailable scopes fail before fetch.")
-		fmt.Fprintln(w, "  Continue with explicit larger bounds or durable maintenance. Bare callers get a 30s operation deadline.")
+		fmt.Fprintln(w, "  Compare pages_listed with foreground_work HTTP attempts (including retries); parent comment and other reads are separate.")
+		fmt.Fprintln(w, "  To expand a bounded selection, repeat this sync with the same selectors and explicit bounds; it restarts from head. Bare callers get a 30s operation deadline.")
 		fmt.Fprintln(w, "  --progress MODE     progress mode: auto, spinner, lines, jsonl, off")
 		fmt.Fprintln(w, "  --quiet             suppress non-result progress output")
 		fmt.Fprintln(w, "  --id ID             stable record id")
