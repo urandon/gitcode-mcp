@@ -186,6 +186,12 @@ func (s RPCServer) handleConn(ctx context.Context, conn net.Conn) {
 		if err := s.Manager.requirePolicy("ipc", req.Method); err != nil {
 			var coded interface{ DiagnosticCode() string }
 			resp = RPCResponse{JSONRPC: jsonrpcVersion, Error: &RPCError{Code: -32000, Message: err.Error()}}
+			if operation, _ := daemonReadOperation(req.Method); operation != "" {
+				// Do not reflect arbitrary structured IDs in a rejected request.
+				if id, ok := req.ID.(float64); ok {
+					resp.ID = id
+				}
+			}
 			if errors.As(err, &coded) {
 				resp.Error.DiagnosticCode = coded.DiagnosticCode()
 			}
@@ -228,6 +234,11 @@ func (s RPCServer) handleRequest(ctx context.Context, req RPCRequest) RPCRespons
 	resp := RPCResponse{JSONRPC: jsonrpcVersion, ID: req.ID}
 	if ctx.Err() != nil || s.runtimeContext != nil && s.runtimeContext.Err() != nil {
 		resp.Error = &RPCError{Code: -32000, Message: "service is stopping", DiagnosticCode: "service_stopping"}
+		if op, _ := daemonReadOperation(req.Method); op != "" && (s.runtimeContext == nil || s.runtimeContext.Err() == nil) {
+			if cause := ctx.Err(); cause != nil {
+				resp.Error.Message, resp.Error.DiagnosticCode = cause.Error(), daemonReadRPCCancelled(cause)
+			}
+		}
 		return resp
 	}
 	if req.JSONRPC != jsonrpcVersion {
@@ -240,6 +251,11 @@ func (s RPCServer) handleRequest(ctx context.Context, req RPCRequest) RPCRespons
 		var coded interface{ DiagnosticCode() string }
 		if errors.As(err, &coded) {
 			resp.Error.DiagnosticCode = coded.DiagnosticCode()
+		}
+		if op, _ := daemonReadOperation(req.Method); op != "" {
+			if code := daemonReadRPCCancelled(err); code != "" {
+				resp.Error.DiagnosticCode = code
+			}
 		}
 		var query observability.QueryError
 		if observationMethod(req.Method) && errors.As(err, &query) {
@@ -381,17 +397,26 @@ func (s RPCServer) dispatch(ctx context.Context, method string, params json.RawM
 			return nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_repo_conflict"}
 		}
 		return s.Maintenance.RebindRepositoryDocsSource(ctx, req)
-	case "RepositoryDocs.Policy", "RepositoryDocs.Plan", "RepositoryDocs.Status", "RepositoryDocs.Search":
+	case "RepositoryDocs.Policy", "RepositoryDocs.Plan", "RepositoryDocs.Status", "RepositoryDocs.Search",
+		"RepositoryDocs.BoundPolicy", "RepositoryDocs.BoundStatus", "RepositoryDocs.BoundSearch":
 		var req RepositoryDocsQueryRequest
 		if err := json.Unmarshal(params, &req); err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(method, "RepositoryDocs.Bound") {
+			if strings.TrimSpace(req.CachePath) == "" || strings.TrimSpace(req.RepoID) == "" {
+				return nil, RPCDomainError{Code: "invalid_arguments", Message: "bound documentation read requires a repository and selected cache"}
+			}
+			if strings.TrimSpace(req.RegistrationID) == "" {
+				return nil, RepositoryDocsSourceUnavailableError{code: "repository_docs_source_selector_required"}
+			}
+		}
 		switch method {
-		case "RepositoryDocs.Policy":
+		case "RepositoryDocs.Policy", "RepositoryDocs.BoundPolicy":
 			return s.repositoryDocsPolicy(ctx, req)
 		case "RepositoryDocs.Plan":
 			return s.repositoryDocsPlan(ctx, req)
-		case "RepositoryDocs.Status":
+		case "RepositoryDocs.Status", "RepositoryDocs.BoundStatus":
 			return s.repositoryDocsStatus(ctx, req)
 		default:
 			return s.repositoryDocsSearch(ctx, req)
@@ -560,7 +585,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		if err := c.Policy.Require("ipc", method); err != nil {
 			return err
 		}
-		if err := c.checkPolicyPeer(ctx); err != nil {
+		if err := c.checkPolicyPeer(ctx, method); err != nil {
 			return err
 		}
 	}
@@ -582,7 +607,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		address = c.SocketPath
 	}
 	if address == "" {
-		return errors.New("service address is required")
+		return daemonReadTransportError(ctx, method, errors.New("service address is required"))
 	}
 	if network == "mem" {
 		return c.callMemory(ctx, address, method, params, result)
@@ -590,12 +615,12 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
-		return err
+		return daemonReadTransportError(ctx, method, err)
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return rpcCallerError(ctx, err)
+			return daemonReadTransportError(ctx, method, rpcCallerError(ctx, err))
 		}
 	}
 	closed := make(chan struct{})
@@ -621,10 +646,37 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, result 
 		return err
 	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return rpcCallerError(ctx, err)
+		return daemonReadTransportError(ctx, method, rpcCallerError(ctx, err))
+	}
+	decoder := json.NewDecoder(conn)
+	if op, _ := daemonReadOperation(method); op != "" {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			if readEndpointUnreachable(err) {
+				return daemonReadTransportError(ctx, method, err)
+			}
+			if err = rpcCallerError(ctx, err); daemonReadRPCCancelled(err) != "" {
+				return err
+			}
+			return RPCDomainError{Code: "service_invalid_response", Message: "invalid daemon read response"}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var response observationRPCResponse
+		if !validDaemonReadResponse(raw, id, &response) {
+			return RPCDomainError{Code: "service_invalid_response", Message: "invalid daemon read response"}
+		}
+		if response.Error != nil {
+			return repositoryDocsDaemonReplyError(method, response.Error)
+		}
+		if result == nil {
+			return nil
+		}
+		return json.Unmarshal(response.Result, result)
 	}
 	var resp RPCResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+	if err := decoder.Decode(&resp); err != nil {
 		return rpcCallerError(ctx, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -662,7 +714,7 @@ func rpcCallerError(ctx context.Context, err error) error {
 func (c *RPCClient) callMemory(ctx context.Context, address, method string, params any, result any) error {
 	server, ctx, release, err := memoryRequestOwner(ctx, address)
 	if err != nil {
-		return err
+		return daemonReadTransportError(ctx, method, err)
 	}
 	defer release()
 	id := c.nextID.Add(1)
@@ -676,6 +728,9 @@ func (c *RPCClient) callMemory(ctx context.Context, address, method string, para
 	}
 	resp := server.handleRequest(ctx, req)
 	if resp.Error != nil {
+		if op, _ := daemonReadOperation(method); op != "" {
+			return repositoryDocsDaemonReplyError(method, resp.Error)
+		}
 		if resp.Error.DiagnosticCode != "" {
 			return RPCDomainError{Message: resp.Error.Message, Code: resp.Error.DiagnosticCode}
 		}

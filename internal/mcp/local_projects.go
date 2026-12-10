@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gitcode-mcp/internal/capability"
+	"gitcode-mcp/internal/config"
 	"gitcode-mcp/internal/localgit"
 	"gitcode-mcp/internal/service"
 	"gitcode-mcp/internal/servicectl"
@@ -116,10 +117,6 @@ func (s *Server) localToolsCall(ctx context.Context, req request, params toolCal
 
 func (s *Server) callLocalProject(ctx context.Context, id *json.RawMessage, name string, args json.RawMessage) {
 	def, _ := localProjectToolDefinition(name)
-	if !localArgumentShape(args, def.InputSchema.Properties, def.InputSchema.Required) {
-		s.localProjectError(id, &localgit.Error{Code: "invalid_argument", Field: "arguments"})
-		return
-	}
 	var method string
 	var params, result any
 	if name == "local_project_status" {
@@ -155,18 +152,38 @@ func (s *Server) callLocalProject(ctx context.Context, id *json.RawMessage, name
 		}
 		params = q
 	}
-	if method == "" || servicectl.DecodeLocalProjectJSON(args, params) != nil {
-		s.localProjectError(id, &localgit.Error{Code: "invalid_argument", Field: "arguments"})
+	rpcMethod := "LocalProjects." + method
+	writeError := func(err error) {
+		if !s.writeDaemonReadError(id, rpcMethod, "", err) {
+			s.localProjectError(id, err)
+		}
+	}
+	if method == "" || !localArgumentShape(args, def.InputSchema.Properties, def.InputSchema.Required) || servicectl.DecodeLocalProjectJSON(args, params) != nil {
+		writeError(&localgit.Error{Code: "invalid_argument", Field: "arguments"})
 		return
+	}
+	switch q := params.(type) {
+	case *service.LocalProjectQuery:
+		if !config.ValidLocalProjectSelector(q.Project) {
+			writeError(&localgit.Error{Code: "invalid_argument", Field: "project"})
+			return
+		}
+	case *service.LocalProjectSearchRequest:
+		if !config.ValidLocalProjectSelector(q.Project) {
+			writeError(&localgit.Error{Code: "invalid_argument", Field: "project"})
+			return
+		}
 	}
 	// Project registration and operation validation are shared daemon behavior.
 	client, err := s.localServiceClient()
 	if err != nil {
-		s.localProjectError(id, &localgit.Error{Code: "unavailable", Field: "service"})
+		if !s.writeDaemonReadError(id, rpcMethod, "", err) {
+			s.localProjectError(id, &localgit.Error{Code: "unavailable", Field: "service"})
+		}
 		return
 	}
-	if err = client.Call(ctx, "LocalProjects."+method, params, result); err != nil {
-		s.localProjectError(id, err)
+	if err = client.Call(ctx, rpcMethod, params, result); err != nil {
+		writeError(err)
 		return
 	}
 	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: "Local Git project result; exact revisions and replay evidence are in structuredContent."}}, StructuredContent: result})

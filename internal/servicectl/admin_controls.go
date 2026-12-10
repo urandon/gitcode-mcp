@@ -283,16 +283,16 @@ func (m *AdminControlManager) SearchRepositoryDocs(ctx context.Context, req admi
 	}
 	source, err := m.maintenance.repositoryDocsSourceForSelector(RepositoryDocsSourceSelector{RegistrationID: req.RegistrationID, SourceRegistrationID: req.SourceRegistrationID, SourceRegistrationGeneration: req.SourceRegistrationGeneration})
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Search", err)
 	}
 	store, err := cache.NewSQLiteReadOnlyStore(ctx, source.CachePath)
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Search", repositoryDocsReadResourceError(ctx, err, "repository_docs_cache_unavailable"))
 	}
 	defer store.Close()
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Search", repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable"))
 	}
 	var provider rag.EmbeddingProvider
 	if req.Mode == repositorydocs.SearchModeHybrid {
@@ -303,7 +303,7 @@ func (m *AdminControlManager) SearchRepositoryDocs(ctx context.Context, req admi
 		IncludeWorktree: req.IncludeWorktree, Query: req.Query, Mode: req.Mode, Limit: req.Limit,
 	})
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Search", err)
 	}
 	return result, nil
 }
@@ -320,17 +320,21 @@ func (m *AdminControlManager) PlanRepositoryDocs(ctx context.Context, req adminh
 	}
 	source, err := m.maintenance.repositoryDocsSourceForSelector(RepositoryDocsSourceSelector{RegistrationID: req.RegistrationID, SourceRegistrationID: req.SourceRegistrationID, SourceRegistrationGeneration: req.SourceRegistrationGeneration})
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Plan", err)
 	}
 	repo, err := repositorydocs.OpenRepository(ctx, source.RepositoryPath)
 	if err != nil {
-		return nil, adminControlError(err)
+		return nil, adminDaemonReadError("RepositoryDocs.Plan", repositoryDocsReadResourceError(ctx, err, "repository_docs_source_unavailable"))
 	}
-	return repositorydocs.InspectPlan(ctx, repo, repositorydocs.PlanRequest{
+	result, err := repositorydocs.InspectPlan(ctx, repo, repositorydocs.PlanRequest{
 		RepoID: source.RepoID, RegistrationID: source.RegistrationID,
 		SourceRegistrationID: source.SourceRegistrationID, SourceRegistrationGeneration: source.SourceRegistrationGeneration,
 		Revision: req.Revision, IncludeWorktree: req.IncludeWorktree,
 	})
+	if err != nil {
+		return nil, adminDaemonReadError("RepositoryDocs.Plan", err)
+	}
+	return result, nil
 }
 
 func (m *AdminControlManager) IndexRepositoryDocs(ctx context.Context, req adminhttp.RegistrationControlRequest) (any, error) {
@@ -700,6 +704,27 @@ func maintenanceReconcileOutcome(result MaintenanceReconcileResult) string {
 		return "coalesced"
 	}
 	return "no_work_needed"
+}
+
+func adminDaemonReadError(method string, err error) error {
+	d, ok := DescribeDaemonRead(method, err)
+	if !ok {
+		return adminControlError(err)
+	}
+	status := http.StatusConflict
+	switch d.Code {
+	case "repository_docs_source_selector_required", "invalid_query", "invalid_arguments", "local_git_invalid_argument", "local_git_limit_exceeded", "local_git_invalid_schema", "local_git_unsupported_schema":
+		status = http.StatusBadRequest
+	case "repository_docs_registration_not_found", "repository_docs_source_not_registered", "local_git_unknown_project", "local_git_not_found":
+		status = http.StatusNotFound
+	case "capability_policy_denied", "capability_policy_unmapped":
+		status = http.StatusForbidden
+	case "service_unavailable", "local_git_unavailable":
+		status = http.StatusServiceUnavailable
+	case "operation_timeout":
+		status = http.StatusGatewayTimeout
+	}
+	return controlError(status, d.Code, d.Message, d.Remediation)
 }
 
 func adminControlError(err error) error {

@@ -231,6 +231,7 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		return localHostError("limit_exceeded")
 	}
 	var response []byte
+	operation, _ := daemonReadOperation(method)
 	sent := false
 	failure := func() error {
 		if method == "LocalProjects.Mutate" && sent {
@@ -247,7 +248,7 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 	if network == "mem" {
 		server, ownerCtx, release, ownerErr := memoryRequestOwner(ctx, address)
 		if ownerErr != nil {
-			return ownerErr
+			return daemonReadTransportError(ctx, method, ownerErr)
 		}
 		defer release()
 		sent = true
@@ -256,6 +257,9 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		var dialer net.Dialer
 		conn, dialErr := dialer.DialContext(ctx, "unix", address)
 		if dialErr != nil {
+			if operation != "" {
+				return daemonReadTransportError(ctx, method, dialErr)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -272,10 +276,16 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		}
 	}
 	if err != nil {
+		if operation != "" {
+			return daemonReadTransportError(ctx, method, err)
+		}
 		return failure()
 	}
 	if ctx.Err() != nil {
 		return failure()
+	}
+	if operation != "" && len(response) == 0 {
+		return daemonReadEndpointError{}
 	}
 	if len(response) > localProjectResponseBytes {
 		if method == "LocalProjects.Mutate" {
@@ -284,20 +294,45 @@ func (c *RPCClient) callLocalProject(ctx context.Context, method string, params 
 		return localHostError("limit_exceeded")
 	}
 	var resp observationRPCResponse
-	if strictObservationResponse(response, &resp) != nil || resp.JSONRPC != jsonrpcVersion || string(resp.ID) != string(mustLocalID(id)) {
+	validEnvelope := false
+	if operation != "" {
+		validEnvelope = validDaemonReadResponse(response, id, &resp)
+	} else {
+		validEnvelope = strictObservationResponse(response, &resp) == nil && resp.JSONRPC == jsonrpcVersion && string(resp.ID) == string(mustLocalID(id))
+	}
+	if !validEnvelope {
 		if method == "LocalProjects.Mutate" {
 			return failure()
 		}
 		return localHostError("invalid_response")
 	}
 	if resp.Error != nil {
+		if operation != "" && daemonReadPolicyError(resp.Error.DiagnosticCode) {
+			return RPCDomainError{Code: resp.Error.DiagnosticCode, Message: "daemon capability policy rejected the read"}
+		}
+		if operation != "" {
+			switch resp.Error.DiagnosticCode {
+			case "operation_cancelled":
+				return context.Canceled
+			case "operation_timeout":
+				return context.DeadlineExceeded
+			case "service_stopping":
+				return RPCDomainError{Code: "service_stopping", Message: "service is stopping"}
+			}
+		}
 		if !strings.HasPrefix(resp.Error.DiagnosticCode, "local_git_") {
+			if operation != "" {
+				return localHostError("invalid_response")
+			}
 			return failure()
 		}
 		code := strings.TrimPrefix(resp.Error.DiagnosticCode, "local_git_")
 		switch code {
 		case "invalid_argument", "invalid_configuration", "invalid_schema", "unsupported_schema", "unavailable", "not_found", "unsupported_store", "limit_exceeded", "history_unavailable", "write_conflict", "writer_busy", "idempotency_conflict", "publication_ambiguous", "publication_rejected", "unknown_project", "read_only", "private_ipc_required", "service_busy", "unsupported_capability", "invalid_response":
 		default:
+			if operation != "" {
+				return localHostError("invalid_response")
+			}
 			return failure()
 		}
 		return &localgit.Error{Code: code, Field: "service"} // never reflect peer error body.

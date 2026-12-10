@@ -89,6 +89,18 @@ gitcode-mcp repo-docs search --repo owner/repo $SOURCE_FLAGS "writer lease"
 gitcode-mcp repo-docs search --repo owner/repo $SOURCE_FLAGS --mode fulltext "writer lease"
 ```
 
+Read errors distinguish an incomplete authority selector
+(`repository_docs_source_selector_required`), an unavailable local daemon
+(`service_unavailable`), and a registration the running daemon does not find.
+MCP validates selectors before contacting the daemon. The daemon resolves the
+selected cache and authority; the MCP read does not open or migrate SQLite.
+For an unavailable daemon, check `gitcode-mcp service status` for the same
+runtime; ask the operator to start the configured daemon explicitly, then retry
+only the read. A missing registration on a reachable daemon needs verification
+of the selected cache, enrollment and local Git authority instead. A search
+never starts the daemon, enrolls a source, contacts GitCode, or fetches Git
+objects to recover from one of these errors.
+
 `index` always submits daemon-owned work and returns or attaches to its public
 job id. It never infers private authority from the shell or MCP working
 directory. A stale generation fails closed; replacing an authority is a
@@ -170,8 +182,12 @@ the canonical binding inside the MCP process's selected cache and selects the
 sole enabled registration and sole Git authority. When more than one authority
 is registered, call `repository_docs_sources` with the same `repo_id`; its
 selected-cache-scoped result returns only the opaque registration, source, and
-generation selectors needed for an exact retry. Supplying only part of that
-three-field selector is rejected, and a stale generation fails closed with an
+generation selectors needed for an exact retry. For policy, status, and search,
+an explicit selector must match the canonical repository bound in that selected
+cache; another cache's alias does not override the binding. If the running
+daemon is too old for this check, update or restart it with a compatible binary
+before retrying. Supplying only part of the three-field selector is rejected,
+and a stale generation fails closed with an
 actionable typed diagnostic. The selected cache path, cache identity, and
 private Git authority remain on the local IPC boundary. Generic service-job
 list/status, attach, and cancel tools expose bounded public job lifecycle state.

@@ -154,7 +154,6 @@ func (b *mcpBootstrap) ForTool(ctx context.Context, name string, _ json.RawMessa
 	h.SetCapabilityPolicy(deps.Config.CapabilityPolicy)
 	h.SetRAGStatusProvider(newMCPRAGStatusProvider(b.store, deps))
 	h.SetRAGSearchProvider(newMCPRAGSearchProvider(b.store, deps))
-	setMCPRepositoryDocsProviders(h.SetRepositoryDocsProviders, b.store, deps)
 	b.active.Add(1)
 	var release sync.Once
 	h.SetToolRelease(func() { release.Do(b.active.Done) })

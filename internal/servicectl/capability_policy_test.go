@@ -110,6 +110,45 @@ func TestCapabilityPolicyPeerMismatchDoesNotDispatchMutation(t *testing.T) {
 	requirePolicyError(t, client.Call(context.Background(), "Jobs.StartSync", nil, nil), "capability_policy_mismatch")
 }
 
+func TestDaemonReadPolicyKeepsOutageSeparateFromDenial(t *testing.T) {
+	reader := policyManager(t, "linux", "{allow: [repository_docs_search, local_project_status]}")
+	denied := policyManager(t, "linux", "{allow: []}")
+	address := "read-policy-peer-" + t.Name()
+	client := &RPCClient{Network: "mem", Address: address, Policy: reader.instancePolicy()}
+	for _, method := range []string{"RepositoryDocs.Search", "LocalProjects.Status"} {
+		err := client.Call(context.Background(), method, nil, nil)
+		d, ok := DescribeDaemonRead(method, err)
+		if !ok || d.Code != "service_unavailable" || strings.Contains(d.Text(), address) {
+			t.Fatal("authorized absent read returned a policy denial or leaked its endpoint")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := client.Call(ctx, method, nil, nil); !errors.Is(err, context.Canceled) {
+			t.Fatal("read handshake lost caller cancellation")
+		}
+	}
+	memoryRPC.Lock()
+	memoryRPC.servers[address] = RPCServer{Manager: denied}
+	memoryRPC.Unlock()
+	t.Cleanup(func() { memoryRPC.Lock(); delete(memoryRPC.servers, address); memoryRPC.Unlock() })
+	for _, method := range []string{"RepositoryDocs.Search", "LocalProjects.Status"} {
+		err := client.Call(context.Background(), method, nil, nil)
+		if d, ok := DescribeDaemonRead(method, err); !ok || d.Code != "capability_policy_mismatch" {
+			t.Fatal("reachable policy mismatch was confused with transport absence")
+		}
+	}
+	for _, method := range []string{"RepositoryDocs.Search", "LocalProjects.Status"} {
+		unpinned := &RPCClient{Network: "mem", Address: address}
+		err := unpinned.Call(context.Background(), method, nil, nil)
+		if d, ok := DescribeDaemonRead(method, err); !ok || d.Code != "capability_policy_denied" {
+			t.Fatal("daemon-side policy denial was confused with transport absence")
+		}
+	}
+	client.Policy = denied.instancePolicy()
+	client.Address = address + "-absent"
+	requirePolicyError(t, client.Call(context.Background(), "RepositoryDocs.Search", nil, nil), "capability_policy_denied")
+}
+
 func TestCapabilityPolicyNativeDefinitionAndLostPolicy(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux"} {
 		t.Run(goos, func(t *testing.T) {

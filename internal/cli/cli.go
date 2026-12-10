@@ -1523,6 +1523,24 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 	if strings.TrimSpace(opts.repo) == "" {
 		return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "repo", Message: "repository id is required"})
 	}
+	readMethod := ""
+	switch sub {
+	case "policy", "plan", "status", "search":
+		readMethod = "RepositoryDocs." + strings.ToUpper(sub[:1]) + sub[1:]
+	}
+	readError := func(err error) int {
+		if code, ok := writeDaemonReadError(stderr, opts.format, readMethod, err); ok {
+			return code
+		}
+		return writeError(stderr, opts.format, err)
+	}
+	selector := servicectl.RepositoryDocsSourceSelector{RegistrationID: opts.registrationID, SourceRegistrationID: opts.sourceRegistrationID, SourceRegistrationGeneration: opts.sourceRegistrationGeneration}
+	if readMethod != "" && (strings.TrimSpace(selector.RegistrationID) == "" || strings.TrimSpace(selector.SourceRegistrationID) == "" || selector.SourceRegistrationGeneration <= 0) {
+		return readError(servicectl.RPCDomainError{Code: "repository_docs_source_selector_required"})
+	}
+	if sub == "search" && strings.TrimSpace(strings.Join(args[1:], " ")) == "" {
+		return readError(service.ErrInvalidQuery{Field: "query", Message: "query is required"})
+	}
 	eff, err := config.LoadEffective(deps.Source, config.Overrides{CachePath: opts.cachePath})
 	if err != nil {
 		return writeError(stderr, opts.format, err)
@@ -1530,7 +1548,7 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 	manager := servicectl.Manager{Source: deps.Source, BinaryPath: os.Args[0], Version: buildinfo.Current().Version, Commit: buildinfo.Current().Commit, RuntimeDir: eff.Config.Service.RuntimeDir}
 	client, err := manager.Client()
 	if err != nil {
-		return writeError(stderr, opts.format, err)
+		return readError(err)
 	}
 	if sub == "register" {
 		if strings.TrimSpace(opts.repositoryPath) == "" {
@@ -1555,7 +1573,6 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 		}
 		return renderRepositoryDocsRegistration(stdout, stderr, opts.format, entry)
 	}
-	selector := servicectl.RepositoryDocsSourceSelector{RegistrationID: opts.registrationID, SourceRegistrationID: opts.sourceRegistrationID, SourceRegistrationGeneration: opts.sourceRegistrationGeneration}
 	if selector.RegistrationID == "" || (selector.SourceRegistrationID == "") != (selector.SourceRegistrationGeneration <= 0) {
 		return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "repository-docs-source", Message: "registration-id is required; source-registration-id and source-registration-generation must be supplied together when selecting among multiple authorities"})
 	}
@@ -1564,7 +1581,7 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 	case "policy":
 		var value repositorydocs.PolicyResult
 		if err := client.Call(ctx, "RepositoryDocs.Policy", queryRequest, &value); err != nil {
-			return writeError(stderr, opts.format, err)
+			return readError(err)
 		}
 		return render(stdout, opts.format, value, func(w io.Writer, value repositorydocs.PolicyResult) {
 			fmt.Fprintf(w, "repo_id: %s\ncommit_oid: %s\npolicy_status: %s\npolicy_source: %s\npolicy_hash: %s\ninclude_worktree: %t\n", value.RepoID, value.CommitOID, value.Policy.Status, value.Policy.Source, value.Policy.PolicyHash, value.IncludeWorktree)
@@ -1575,7 +1592,7 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 	case "plan":
 		var value repositorydocs.PlanResult
 		if err := client.Call(ctx, "RepositoryDocs.Plan", queryRequest, &value); err != nil {
-			return writeError(stderr, opts.format, err)
+			return readError(err)
 		}
 		return render(stdout, opts.format, value, func(w io.Writer, value repositorydocs.PlanResult) {
 			fmt.Fprintf(w, "repo_id: %s\ncommit_oid: %s\npolicy_hash: %s\neligible_files: %d\neligible_bytes: %d\ninclude_worktree: %t\ntracked_changes: %d\n", value.RepoID, value.CommitOID, value.Policy.PolicyHash, value.EligibleFiles, value.EligibleBytes, value.IncludeWorktree, value.TrackedChanges)
@@ -1583,7 +1600,7 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 	case "status":
 		var value repositorydocs.StatusResult
 		if err := client.Call(ctx, "RepositoryDocs.Status", queryRequest, &value); err != nil {
-			return writeError(stderr, opts.format, err)
+			return readError(err)
 		}
 		return render(stdout, opts.format, value, func(w io.Writer, value repositorydocs.StatusResult) {
 			fmt.Fprintf(w, "repo_id: %s\ncommit_oid: %s\npolicy_status: %s\nrevision_sets: %d\n", value.RepoID, value.CommitOID, value.Policy.Status, len(value.RevisionSets))
@@ -1606,13 +1623,10 @@ func executeRepositoryDocsCommand(ctx context.Context, args []string, opts optio
 		}
 		return attachServiceJob(ctx, client, job.ID, opts, stdout, stderr)
 	case "search":
-		if len(args) < 2 {
-			return writeError(stderr, opts.format, service.ErrInvalidQuery{Field: "query", Message: "query is required"})
-		}
 		queryRequest.Query = strings.Join(args[1:], " ")
 		var result repositorydocs.SearchResult
 		if err := client.Call(ctx, "RepositoryDocs.Search", queryRequest, &result); err != nil {
-			return writeError(stderr, opts.format, err)
+			return readError(err)
 		}
 		return render(stdout, opts.format, result, func(w io.Writer, value repositorydocs.SearchResult) {
 			fmt.Fprintf(w, "repo_id: %s\ncorpus_kind: %s\neffective_revision: %s\nrequested_mode: %s\neffective_mode: %s\nauthority: %s\nrevision_set_id: %s\nresults: %d\n", value.RepoID, value.CorpusKind, value.EffectiveRevision, value.RequestedMode, value.EffectiveMode, value.Authority, value.RevisionSetID, len(value.Hits))

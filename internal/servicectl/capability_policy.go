@@ -2,10 +2,12 @@ package servicectl
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gitcode-mcp/internal/capability"
 	"gitcode-mcp/internal/config"
+	"gitcode-mcp/internal/localgit"
 )
 
 type policyHandshake struct {
@@ -41,7 +43,7 @@ func (m Manager) requireMaintenanceChildren(p MaintenancePolicy) error {
 	return nil
 }
 
-func (c *RPCClient) checkPolicyPeer(ctx context.Context) error {
+func (c *RPCClient) checkPolicyPeer(ctx context.Context, method string) error {
 	if c.Policy == nil {
 		return nil
 	}
@@ -51,6 +53,15 @@ func (c *RPCClient) checkPolicyPeer(ctx context.Context) error {
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := peer.Call(probe, "Policy.Handshake", nil, &handshake); err != nil {
+		if operation, _ := daemonReadOperation(method); operation != "" {
+			if cause := ctx.Err(); cause != nil {
+				return cause
+			}
+			var memoryMissing *localgit.Error
+			if readEndpointUnreachable(err) || peer.Network == "mem" && errors.As(err, &memoryMissing) && memoryMissing.Code == "unavailable" {
+				return daemonReadEndpointError{}
+			}
+		}
 		return capability.PolicyError{Code: "capability_policy_unavailable"}
 	}
 	if handshake.Schema != 1 {
