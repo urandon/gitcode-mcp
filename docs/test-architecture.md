@@ -298,6 +298,42 @@ and compares no raster artifact. After the browser suite, CI also scans its
 result directories and fails if any raster image, video, or Playwright trace
 archive was produced, including by a test that bypassed the shared policy.
 
+## Cold-agent MCP qualification
+
+`testdata/ai-ux/cold-agent-prompts.md` is the frozen prompt set for the ten
+qualification cases. The deterministic control uses the real MCP handler,
+an isolated cache, an absent daemon socket and a loopback comment-provider
+fixture. It does not use ambient configuration or provider credentials:
+
+```sh
+go test ./internal/mcp -run '^TestAIUXQualificationControls$'
+```
+
+For fresh agent trials, start the opt-in fixture bridge and note its loopback
+port:
+
+```sh
+GITCODE_MCP_AIUX_FIXTURE=1 go test -v -count=1 ./internal/mcp -run '^TestAIUXQualificationBridge$'
+```
+
+Use one fresh agent per independent trial (`luna-structured`, `luna-text`,
+`strong-structured`, or `strong-text`). Give each agent the frozen prompts and
+its trial prefix, not the oracle. Under that prefix, use the case letter
+followed by `/catalog` or `/schema?tool=...` (GET), and `/call` (POST with
+`{"name":"tool","arguments":{}}`). The operator can read call evidence with
+GET `/A/metrics` after the trial. The trial measures the MCP text or structured
+payload, not the tokens shown by a particular client. These projections
+exercise the product response but do not represent native host rendering.
+Stop the bridge after collecting the aggregates.
+
+The separate `TestAIUXActiveCacheProbe` requires an explicitly authorized
+database and binding (`GITCODE_MCP_AIUX_CACHE`, `GITCODE_MCP_AIUX_REPO`).
+Optional `GITCODE_MCP_AIUX_TARGET` and `GITCODE_MCP_AIUX_PR` add link and
+discussion probes. Run it explicitly with `go test -v -count=1 ./internal/mcp
+-run '^TestAIUXActiveCacheProbe$'`. It opens SQLite read-only and reports
+aggregates only. Do not copy native transcripts, private repository
+coordinates or cache paths into the tracker or the repository.
+
 ## Before Committing
 
 Run:
