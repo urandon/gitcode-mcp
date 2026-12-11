@@ -701,6 +701,12 @@ func (s *Server) callValidatedWriteTool(ctx context.Context, id *json.RawMessage
 		return
 	}
 	text := fmt.Sprintf("status=%s command=%s", result.Status, result.Command)
+	if commentID := result.ConfirmedTopLevelCommentID(); commentID != "" {
+		text += " comment_id=" + commentID
+		if result.TargetKind == "pull_request" && result.RemoteNumber > 0 {
+			text += fmt.Sprintf(" pr_number=%d", result.RemoteNumber)
+		}
+	}
 	if result.StableSourceID != "" || result.IssueNumber > 0 {
 		text += fmt.Sprintf(" stable_source_id=%s issue_number=%d", result.StableSourceID, result.IssueNumber)
 	}
