@@ -47,16 +47,12 @@ func localDiscoveryEndpoints(t *testing.T) (ready, unavailable *RPCHandler) {
 		case "LocalProjects.List":
 			var q service.LocalProjectQuery
 			switch {
-			case json.Unmarshal(req.Params, &q) != nil || q.Kind != localgit.Issue:
+			case json.Unmarshal(req.Params, &q) != nil:
 				resp.Error = &servicectl.RPCError{Code: -32000, Message: "invalid fixture selector", DiagnosticCode: "local_git_invalid_argument"}
 			case q.Project != "lab":
 				resp.Error = &servicectl.RPCError{Code: -32000, Message: "project not registered in fixture", DiagnosticCode: "local_git_unknown_project"}
 			default:
-				resp.Result = []localgit.Entity{
-					{Metadata: localgit.Metadata{Schema: localgit.SchemaVersion, ID: "ISSUE-1", Kind: localgit.Issue, State: "open", Title: "Calibrate fixture queue"},
-						Citation: localgit.Citation{ProjectID: "fixture-lab", Kind: localgit.Issue,
-							ID: "ISSUE-1", Commit: strings.Repeat("a", 40), Blob: strings.Repeat("b", 40), Path: "issues/ISSUE-1/issue.md"}},
-				}
+				resp.Result = fixtureLocalListPage(q)
 			}
 		default:
 			resp.Error = &servicectl.RPCError{Code: -32000, Message: "operation outside fixture", DiagnosticCode: "local_git_unsupported_capability"}
@@ -83,6 +79,32 @@ func localDiscoveryEndpoints(t *testing.T) (ready, unavailable *RPCHandler) {
 		return h
 	}
 	return handler(socket), handler(filepath.Join(dir, "absent.sock"))
+}
+
+func fixtureLocalListPage(q service.LocalProjectQuery) []localgit.Entity {
+	makeEntity := func(id, state, title, parent, path string) localgit.Entity {
+		return localgit.Entity{
+			Metadata: localgit.Metadata{Schema: localgit.SchemaVersion, ID: id, Kind: q.Kind, State: state, Title: title, ParentID: parent},
+			Body:     "fixture body only in structuredContent",
+			Citation: localgit.Citation{ProjectID: "fixture-lab", Kind: q.Kind,
+				ID: id, Commit: strings.Repeat("a", 40), Blob: strings.Repeat("b", 40), Path: path},
+		}
+	}
+	rows := []localgit.Entity{}
+	switch q.Kind {
+	case localgit.Issue:
+		if q.Status == "" || q.Status == "open" {
+			rows = append(rows, makeEntity("ISSUE-1", "open", "Calibrate fixture queue", "", "issues/ISSUE-1/issue.md"))
+		}
+	case localgit.Comment:
+		rows = append(rows, makeEntity("COMMENT-1", "active", "Check the queue", "ISSUE-1", "issues/ISSUE-1/comments/COMMENT-1.md"))
+	case localgit.Wiki:
+		rows = append(rows,
+			makeEntity("DOC-1", "active", "State \"table\"\t✓", "", "wiki/DOC-1.md"),
+			makeEntity("DOC-2", "active", "Operator notes", "", "wiki/DOC-2.md"))
+	}
+	start := min(q.Offset, len(rows))
+	return rows[start:min(start+q.Limit, len(rows))]
 }
 
 func TestStrictLocalDiscoveryControls(t *testing.T) {
