@@ -95,8 +95,20 @@ func localProjectToolDefinition(name string) (toolDefinition, bool) {
 }
 
 func (s *Server) localToolsCall(ctx context.Context, req request, params toolCallParams) {
-	tool, ok := s.toolRegistry()[params.Name]
+	registry := s.toolRegistry()
+	tool, ok := registry[params.Name]
 	if !ok {
+		if params.Name == "list_sources" {
+			remediation := "Inspect the allowed MCP tools or ask the operator to review the strict-local capability policy."
+			if _, available := registry["local_project_list"]; available && !s.toolDisabledByPolicy("local_project_list") {
+				remediation = "Use local_project_list with project set to the exact registered selector and kind set to the entity kind (for example issue)."
+			}
+			const message = "list_sources reads the GitCode cache, not a strict-local project."
+			s.writeError(req.ID, -32000, message+" "+remediation, &errorData{
+				Code: "local_git_unsupported_capability", Message: message, Remediation: remediation,
+			})
+			return
+		}
 		s.localProjectError(req.ID, &localgit.Error{Code: "unsupported_capability", Field: "tool"})
 		return
 	}

@@ -40,6 +40,12 @@ text with actual predicates for `metadata_only` results without an index or
 provider request. Get/history do not accept these query fields. See
 [LocalGit metadata bounds, CLI examples and citation semantics](local-git-project-format.md#issue-metadata-predicates).
 
+For a strict-local listing, use `local_project_list` with the exact registered
+`project` selector and `kind: "issue"` for issues. Calling the GitCode cache tool
+`list_sources` in strict-local mode does not contact the daemon or GitCode.
+The error points to the local listing tool when it is permitted; a policy
+that hides the local tool is not bypassed.
+
 ## Cached source query contract
 
 CLI `list` / `search` (`search_sources` alias) and MCP `list_sources` /

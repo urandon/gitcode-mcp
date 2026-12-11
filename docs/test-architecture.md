@@ -337,6 +337,25 @@ discussion probes. Run it explicitly with `go test -v -count=1 ./internal/mcp
 aggregates only. Do not copy native transcripts, private repository
 coordinates or cache paths into the tracker or the repository.
 
+The strict-local discovery follow-up can additionally exercise an unmodified
+read-only local tool catalog with a disposable Unix socket peer and an absent
+socket. Run `TestStrictLocalDiscoveryControls` for the deterministic controls,
+or start the opt-in bridge:
+
+```sh
+GITCODE_MCP_AIUX_LOCAL_DISCOVERY=1 go test -v -count=1 ./internal/mcp -run '^TestAIUXStrictLocalDiscoveryBridge$'
+```
+
+In each model/rendering lane, use `/cache`, `/first` and `/second` in place of
+case letters. Start with an ordinary cached issue list, then ask for the issues
+in registered local project `lab` in each local instance. For a wrong-route
+recovery trial, explicitly replay `list_sources` with that local instance's
+selector once before allowing recovery. The two local instances alternate the
+healthy/unavailable ordering between projections. Record discovery and actual
+listing separately; a text-only local read can succeed without displaying the
+records in its text projection. The service fixture does not exercise a live
+daemon, production Git authority or GitCode.
+
 ## Before Committing
 
 Run:
