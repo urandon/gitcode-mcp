@@ -2911,7 +2911,12 @@ func (s *Server) writeOperationalError(id *json.RawMessage, err error, ctx domai
 		if mode, ok := lifecycleProviderMode(s.svc); ok && mode == gitcode.ProviderModeLive && !s.toolDisabledByPolicy("sync_live") {
 			if args := miss.SyncArguments(); args != nil {
 				encoded, _ := json.Marshal(args) // Strings and booleans only.
-				data.Remediation = "For an explicit refresh, call sync_live with " + string(encoded) + ", then retry."
+				data.Remediation = "For an explicit refresh, call sync_live with " + string(encoded)
+				if args["remote_alias"] != nil {
+					data.Remediation += ", then retry with the returned results[0].record.stable_source_id."
+				} else {
+					data.Remediation += ", then retry."
+				}
 			}
 		}
 		title = miss.Error() + ". " + data.Remediation

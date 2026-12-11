@@ -1275,7 +1275,7 @@ func (s *Service) listSources(ctx context.Context, req ListSourcesRequest) (List
 		}
 		if evidence.State == CacheReadEmpty && filters == nil {
 			miss := CacheReadError{Evidence: evidence, RepoID: repoID, cause: ErrCacheEmpty{}}
-			if selection, ok := sourceKindSyncSelection(req.Kind); ok {
+			if selection, ok := sourceKindSyncSelection(req.Kind); ok && (req.Provenance == "" || req.Provenance == string(cache.ProvenanceLive)) {
 				miss.setRefresh(ctx, s, selection, "")
 			}
 			return ListSourcesResult{}, miss

@@ -85,7 +85,10 @@ All these outcomes report `cache_read.remote_coverage=unknown`. A recent
 `updated_at` on a cached record says nothing about uncached records.
 For a cache miss, follow the explicit scoped refresh in `remediation` when
 available. A read-limited instance hands off to an operator or authorized
-instance instead. No cached read runs the refresh itself.
+instance instead. Keep the same cache, including any CLI `--cache-path`
+override. After a successful exact refresh, retry with its returned stable
+source ID rather than guessing which alias the cache stored. No cached read
+runs the refresh itself.
 
 ### Issue metadata selection
 

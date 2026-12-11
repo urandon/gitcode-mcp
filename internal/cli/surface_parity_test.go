@@ -279,7 +279,8 @@ func TestCachedRecordMissRecoveryParity(t *testing.T) {
 			}
 			remediation := response.Error.Data.Remediation
 			if tc.wantRefresh {
-				if !strings.Contains(remediation, `call sync_live with {"issues":true,"remote_alias":"issue:99","repo_id":"fixture"}`) {
+				if !strings.Contains(remediation, `call sync_live with {"issues":true,"remote_alias":"issue:99","repo_id":"fixture"}`) ||
+					!strings.Contains(remediation, "retry with the returned results[0].record.stable_source_id") {
 					t.Fatalf("wrong targeted remediation: %s", remediation)
 				}
 			} else if remediation != service.CacheReadOperatorHandoff {
@@ -305,6 +306,23 @@ func TestCacheReadEmptyRepositoryParity(t *testing.T) {
 	if exit != 0 || class != "" || json.Unmarshal(cli, &a) != nil || json.Unmarshal(remote, &b) != nil ||
 		a.CacheRead == nil || b.CacheRead == nil || a.CacheRead.State != service.CacheReadEmpty || *a.CacheRead != *b.CacheRead {
 		t.Fatalf("empty search: CLI exit=%d, MCP code=%s, CLI result=%s, MCP result=%s", exit, class, cli, remote)
+	}
+}
+
+func TestCacheReadCLIRefreshPreservesCacheOverride(t *testing.T) {
+	var out, stderr bytes.Buffer
+	cacheOverride := filepath.Join(t.TempDir(), "explicit.db")
+	opts := options{repo: "fixture", format: "json", cachePath: cacheOverride}
+	exit := dispatch(context.Background(), parityCache(t), "get", []string{"issue:99"}, opts, &out, &stderr, startupPlan{}, localCommandDeps{})
+	var failure struct {
+		Remediation string `json:"remediation"`
+	}
+	if exit != 3 || json.Unmarshal(stderr.Bytes(), &failure) != nil ||
+		!strings.Contains(failure.Remediation, "append the original --cache-path option") ||
+		!strings.Contains(failure.Remediation, "gitcode-mcp sync --repo 'fixture' --issues --input 'issue:99' --format json") ||
+		!strings.Contains(failure.Remediation, "retry with the returned record.stable_source_id") ||
+		strings.Contains(stderr.String(), cacheOverride) {
+		t.Fatal("remediation must require the same cache without revealing its path")
 	}
 }
 

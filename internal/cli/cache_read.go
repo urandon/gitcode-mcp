@@ -18,7 +18,15 @@ func writeCachedReadError(w io.Writer, opts options, plan startupPlan, err error
 	// A cached CLI read never reads credentials to decide how to recover.
 	if !opts.offline && !opts.fixture && plan.ServiceConfig.CapabilityPolicy.Require("cli", "sync") == nil {
 		if command := miss.SyncCommand(); command != "" {
-			remediation = "With authorized live credentials, run " + command + ", then retry."
+			retry := "then retry."
+			if miss.Evidence.State == service.CacheReadRecordNotCached {
+				command += " --format json"
+				retry = "then retry with the returned record.stable_source_id."
+			}
+			remediation = "With authorized live credentials, run " + command + ", " + retry
+			if opts.cachePath != "" {
+				remediation = "With authorized live credentials, append the original --cache-path option to " + command + " before running it, " + retry
+			}
 		}
 	}
 	code, class := exitCode(err), failureClass(err)
