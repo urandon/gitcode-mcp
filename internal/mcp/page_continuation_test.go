@@ -27,8 +27,19 @@ func TestMCPSourcePageContinuationInStructuredAndText(t *testing.T) {
 				(tt.more && (page.NextOffset == nil || *page.NextOffset != 1)) || (!tt.more && page.NextOffset != nil) {
 				t.Fatalf("unexpected page: %+v", page)
 			}
-			if len(wire.Content) != 1 || !strings.HasSuffix(wire.Content[0].Text, page.Text()) {
-				t.Fatal("MCP text did not carry the same continuation")
+			if len(wire.Content) != 1 {
+				t.Fatal("MCP text should be one content item")
+			}
+			plain := wire.Content[0].Text
+			if tt.tool == "search_sources" {
+				// Search mode and any fallback stay ahead of the common page header.
+				_, plain, _ = strings.Cut(plain, "\n")
+				if strings.HasPrefix(plain, "fallback_reason: ") {
+					_, plain, _ = strings.Cut(plain, "\n")
+				}
+			}
+			if !strings.HasPrefix(plain, page.Text()) {
+				t.Fatal("MCP text prefix did not carry the same continuation")
 			}
 		})
 	}

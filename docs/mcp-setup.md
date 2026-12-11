@@ -52,6 +52,10 @@ matching records is not a request to sync or repair the cache.
 Both default to 20 results, accept explicit limits 1..100 and a nonnegative
 offset. Successful lists, searches, and standalone backlinks report
 `has_more`, `page_scope`, and `next_offset` when more rows are available.
+MCP and CLI text results put the continuation and cache coverage before
+the result rows, so a client showing only the start of one reply can still
+see whether it should continue. Read each reply separately; a client can
+still omit a later reply entirely when displaying several long replies together.
 Reuse the same query and filters with the returned offset; a terminal page
 omits `next_offset`, even if it is full. CLI `list` no longer treats an
 omitted limit as an unbounded dump. Explicit zero/negative/excessive limits
