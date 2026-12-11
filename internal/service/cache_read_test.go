@@ -29,6 +29,11 @@ func (f *cacheReadRemoteFixture) GetPR(_ context.Context, req gitcode.PRRequest)
 	return gitcode.PullRequest{Number: req.Number, Title: "Remote fixture PR", State: "open"}, nil
 }
 
+func (f *cacheReadRemoteFixture) ListIssueComments(context.Context, gitcode.IssueRequest) (gitcode.Page[gitcode.Comment], error) {
+	f.calls++
+	return gitcode.Page[gitcode.Comment]{}, nil
+}
+
 func TestCacheReadEvidenceIsNotRemoteCoverage(t *testing.T) {
 	ctx := context.Background()
 	store, err := cache.NewInMemorySQLiteStore(ctx)
@@ -47,7 +52,7 @@ func TestCacheReadEvidenceIsNotRemoteCoverage(t *testing.T) {
 	if err := store.UpsertSource(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	provider := &cacheReadRemoteFixture{remoteOnly: gitcode.Issue{Number: 2, Title: "remotefixtureonly", CreatedAt: now, UpdatedAt: now}}
+	provider := &cacheReadRemoteFixture{remoteOnly: gitcode.Issue{ID: "314159", Number: 2, Title: "remotefixtureonly", CreatedAt: now, UpdatedAt: now}}
 	svc := NewWithClient(store, provider)
 	svc.now = func() time.Time { return now }
 	list, err := svc.ListSources(ctx, ListSourcesRequest{RepoID: row.RepoID})
@@ -74,10 +79,6 @@ func TestCacheReadEvidenceIsNotRemoteCoverage(t *testing.T) {
 	if !IsNotFound(err) || !errors.As(err, &miss) || miss.Evidence.State != CacheReadRecordNotCached || miss.SyncArguments()["remote_alias"] != "issue:2" {
 		t.Fatalf("bounded detail miss: %v", err)
 	}
-	_, err = svc.GetSource(ctx, GetSourceRequest{RepoID: row.RepoID, ID: "issues:002"})
-	if !errors.As(err, &miss) || miss.SyncArguments()["remote_alias"] != "issues:002" {
-		t.Fatal("targeted refresh must preserve the alias requested on read")
-	}
 	_, err = svc.GetBacklinks(ctx, GetBacklinksRequest{RepoID: row.RepoID, ID: "issue:2"})
 	if !IsNotFound(err) || !errors.As(err, &miss) || miss.Evidence.State != CacheReadRecordNotCached {
 		t.Fatalf("backlink target miss: %v", err)
@@ -88,6 +89,23 @@ func TestCacheReadEvidenceIsNotRemoteCoverage(t *testing.T) {
 	remote, err := provider.GetIssue(ctx, gitcode.IssueRequest{Number: 2})
 	if err != nil || remote.Number != 2 {
 		t.Fatal("fixture must actually contain the unseen remote record")
+	}
+
+	original, err := svc.SyncToCache(ctx, SyncRequest{RepoID: row.RepoID, RemoteAlias: "issue:2", IdempotencyKey: "fixture-original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.GetSource(ctx, GetSourceRequest{RepoID: row.RepoID, ID: "issues:002"})
+	if !errors.As(err, &miss) || miss.SyncArguments()["remote_alias"] != "issue:2" {
+		t.Fatal("targeted refresh must use the canonical provider alias")
+	}
+	refreshed, err := svc.SyncToCache(ctx, SyncRequest{RepoID: row.RepoID, RemoteAlias: miss.SyncArguments()["remote_alias"].(string), IdempotencyKey: "fixture-refresh"})
+	if err != nil || refreshed.Record.StableSourceID != original.Record.StableSourceID || refreshed.Counts.Inserted != 0 {
+		t.Fatalf("noncanonical read alias caused a duplicate: result=%+v err=%v", refreshed, err)
+	}
+	lookup, err := svc.GetSource(ctx, GetSourceRequest{RepoID: row.RepoID, ID: "gitcode_issue_id:314159"})
+	if err != nil || lookup.ID != original.Record.StableSourceID {
+		t.Fatal("refresh must not rebind the provider ID to another cached record")
 	}
 
 	// A pull request refresh can store a canonical alias different from the

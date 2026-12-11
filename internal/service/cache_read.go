@@ -131,12 +131,11 @@ func (s *Service) cachedRecordMiss(ctx context.Context, repoID, id, aliasType, a
 	if err != nil || number <= 0 {
 		return e
 	}
-	alias := aliasType + ":" + aliasID
 	switch aliasType {
 	case "issue", "issues":
-		e.setRefresh(ctx, s, SyncSelection{Issues: true}, alias)
+		e.setRefresh(ctx, s, SyncSelection{Issues: true}, fmt.Sprintf("issue:%d", number))
 	case "pr", "pull", "pulls", "pull_request":
-		e.setRefresh(ctx, s, SyncSelection{Pulls: true}, alias)
+		e.setRefresh(ctx, s, SyncSelection{Pulls: true}, fmt.Sprintf("pr:%d", number))
 	}
 	return e
 }
