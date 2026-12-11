@@ -24,6 +24,17 @@ const commentRecoveryInstruction = "Use write_mode=recover_only (CLI: --recover-
 
 var commentReceiptID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 
+// ConfirmedTopLevelCommentID returns only the safe receipt ID of a settled
+// top-level comment. RemoteID can denote a different resource on other writes.
+func (r WriteCommandResult) ConfirmedTopLevelCommentID() string {
+	if (r.Command == "add-comment" || r.Command == "add-pr-comment") &&
+		(r.Status == "succeeded" || r.Status == "already_applied") &&
+		commentReceiptID.MatchString(r.RemoteID) {
+		return r.RemoteID
+	}
+	return ""
+}
+
 func commentWriteFailure(entry cache.AuditTrailEntry, code, phase, state, action, evidence string, attempted *bool) ErrWriteFailure {
 	if !commentReceiptID.MatchString(entry.RemoteID) {
 		entry.RemoteID = ""

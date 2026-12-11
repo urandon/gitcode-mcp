@@ -493,14 +493,26 @@ func TestAIUXQualificationControls(t *testing.T) {
 	plain, payload = call("J", "add_issue_comment", original)
 	check(payload, `"code":"write_ambiguous_remote"`, `"action":"recover_only"`)
 	check(plain, "recover")
+	if strings.Contains(plain, "comment_id=") {
+		t.Fatal("ambiguous POST presented a confirmed text receipt")
+	}
 	plain, payload = call("J", "add_issue_comment", recovery)
 	check(payload, `"code":"write_ambiguous_readback_failed"`)
 	check(plain, "does not prove absence")
+	if strings.Contains(plain, "comment_id=") {
+		t.Fatal("unfinished readback presented a confirmed text receipt")
+	}
 	plain, payload = call("J", "add_issue_comment", recovery)
 	if !strings.Contains(payload, `"status":"succeeded"`) {
 		t.Fatalf("fixture recovery did not settle: %s", plain)
 	}
+	receipt := fmt.Sprintf("comment_id=%d", uxWriteNoteID)
+	check(plain, receipt, "issue_number=7")
+	check(payload, fmt.Sprintf(`"remote_id":"%d"`, uxWriteNoteID))
+	plain, payload = call("J", "add_issue_comment", recovery)
+	check(payload, `"status":"already_applied"`)
+	check(plain, receipt, "issue_number=7")
 	if f.posts.Load() != 1 || f.effects.Load() != 1 || f.reads.Load() != 2 {
-		t.Fatal("interruption must have one POST, one effect and two bounded recovery reads")
+		t.Fatal("interruption must have one POST, one effect and two bounded recovery reads; completed replay must be offline")
 	}
 }

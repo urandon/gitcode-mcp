@@ -692,6 +692,10 @@ receipt and refresh the cache. An absent page match does not prove remote
 absence, and body text alone is never confirmation. Follow
 `comment_recovery.action` to wait, recover only, check the original cache,
 or involve an operator. A completed same-key replay does not contact GitCode.
+Successful MCP text receipts for these two tools show the confirmed
+`comment_id` (structured `remote_id`), distinct from the parent issue or PR
+number. This also applies to a completed same-key replay. An interrupted or
+unconfirmed attempt is not a successful text receipt.
 
 Before `add_pr_review_comment` performs a POST, it requires the parent `PR-<number>` record in the selected cache. A missing parent returns typed `parent_pr_not_cached` with an MCP-first targeted-sync remediation (`sync_live` with `pulls=true` and `remote_alias=pr:N`) plus the CLI fallback; no audit claim or provider write has occurred. Retry the review write with the same idempotency key after syncing `pr:N`.
 
