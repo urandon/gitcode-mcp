@@ -463,8 +463,6 @@ export type SearchComparison = {
   generated_at: string;
 };
 
-export const maxSearchOffset = 10000;
-
 export function searchPage(run: SearchRun): { label: string; next?: number } {
   const scope = run.page_scope === 'cached_matches' ? { more: 'More cached matches', end: 'No further cached matches' }
     : run.page_scope === 'hybrid_candidate_window' ? { more: 'More results in the hybrid candidate window', end: 'End of the hybrid candidate window' } : undefined;
@@ -473,7 +471,6 @@ export function searchPage(run: SearchRun): { label: string; next?: number } {
   const { offset, next_offset: next } = run;
   if (run.has_more !== true || offset === undefined || !Number.isSafeInteger(offset) || offset < 0 ||
       next === undefined || !Number.isSafeInteger(next) || next <= offset) return { label: 'Continuation unavailable' };
-  if (next > maxSearchOffset) return { label: 'Comparison offset limit reached' };
   return { label: scope.more, next };
 }
 

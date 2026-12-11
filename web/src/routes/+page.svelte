@@ -4,7 +4,7 @@
   import { Activity, AlertTriangle, ArrowLeft, Blocks, CheckCircle2, ChevronRight, CircleGauge, Clipboard, Clock3, Database, FileCheck2, FileText, FolderCog, Gauge, GitFork, HeartPulse, History, Layers3, Monitor, Moon, Power, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal, Sun, Wrench, XCircle, Zap } from '@lucide/svelte';
   import { applyTheme, normalizeTheme, themeStorageKey, type Theme } from '$lib/theme';
   import { adminApiVersion, cliHandoff, emptySnapshot, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, type AdminView, type BindingIntent, type BindingPlan, type CacheObservation, type ControlFailure, type ControlReceipt, type Diagnostic, type Job, type JobAction, type JobActionReceipt, type Maintenance, type MaintenanceConflictResolutionPlan, type MaintenanceIntent, type MaintenancePlan, type ObservationSnapshot, type ProviderSmoke, type RAGRepairPlan, type Repository, type RepositoryDocsPlan, type RepositoryDocsSearchResult, type RepositoryTab, type SearchComparison } from '$lib/admin';
-  import { maxSearchOffset, searchComparisonNext, searchEmptyMessage, searchPage } from '$lib/admin';
+  import { searchComparisonNext, searchEmptyMessage, searchPage } from '$lib/admin';
   import CoverageLaneCard from '$lib/CoverageLaneCard.svelte';
   import StatusChip from '$lib/StatusChip.svelte';
   import ServiceView from '$lib/ServiceView.svelte';
@@ -301,7 +301,7 @@
     if (repositoryTabs.some((item) => item.value === requestedTab)) repoTab = requestedTab as RepositoryTab;
     searchQuery = (params.get('q') || '').slice(0, 512); searchKind = params.get('kind') || ''; searchProvenance = params.get('provenance') || '';
 	searchStatus = params.get('status') || ''; searchLabels = params.getAll('label').join('\n'); searchLabelsMatch = params.get('labels_match') || 'all'; searchTitle = (params.get('title_contains') || '').slice(0, 512);
-	const offset = Number(params.get('offset')); searchOffset = Number.isSafeInteger(offset) && offset >= 0 && offset <= maxSearchOffset ? offset : 0;
+	const offset = Number(params.get('offset')); searchOffset = Number.isSafeInteger(offset) && offset >= 0 && offset <= 10000 ? offset : 0;
     const requestedLimit = Number(params.get('limit')); if (Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit <= 20) searchLimit = requestedLimit;
     const requestedFilter = params.get('diagnostics');
     if (requestedFilter === 'current' || requestedFilter === 'recovered' || requestedFilter === 'all') diagnosticsFilter = requestedFilter;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cliHandoff, humanize, isSnapshotStale, jobNextAction, laneSummary, maxSearchOffset, relativeAge, searchComparisonNext, searchPage, statusTone, type SearchRun } from './admin';
+import { cliHandoff, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, searchComparisonNext, searchPage, statusTone, type SearchRun } from './admin';
 
 describe('admin presentation helpers', () => {
   it('uses reported continuation instead of filling or counting a page', () => {
@@ -11,7 +11,7 @@ describe('admin presentation helpers', () => {
     expect(searchComparisonNext(comparison)).toBe(11);
     expect(searchComparisonNext({ ...comparison, full_text: { ...full, has_more: true, next_offset: 8 } })).toBeUndefined();
     expect(searchPage({ ...hybrid, next_offset: 5 }).label).toBe('Continuation unavailable');
-    expect(searchPage({ ...hybrid, next_offset: maxSearchOffset + 1 }).label).toBe('Comparison offset limit reached');
+    expect(searchPage({ ...hybrid, offset: 9999, next_offset: 10001 }).next).toBe(10001);
     expect(searchPage({ ...full, has_more: undefined }).label).toBe('Continuation unavailable');
   });
 
