@@ -823,6 +823,7 @@ type WriteOptions struct {
 	// guarded writes distinguish a proven pre-request failure from an ambiguous
 	// request and prevent the generic read retry policy from replaying a write.
 	singleTransportAttempt bool
+	noRedirect             bool
 	beforeTransportAttempt func()
 }
 

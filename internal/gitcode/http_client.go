@@ -741,8 +741,12 @@ func (c *HTTPClient) CreateIssueComment(ctx context.Context, req CreateIssueComm
 		return WriteResult[Comment]{}, err
 	}
 	opts.singleTransportAttempt = true
+	opts.noRedirect = true
+	attempted := false
+	opts.beforeTransportAttempt = func() { attempted = true }
+	endpoint := createIssueCommentEndpoint(req.Owner, req.Repo, req.Number)
 	target := req.Owner + "/" + req.Repo + "/" + strconv.Itoa(req.Number)
-	return writeConfirmedSchemaJSON[Comment](ctx, c, http.MethodPost, createIssueCommentEndpoint(req.Owner, req.Repo, req.Number), "CreateIssueComment", target, req, opts, func(result WriteResult[Comment]) (WriteResult[Comment], error) {
+	result, err := writeConfirmedSchemaJSON[Comment](ctx, c, http.MethodPost, endpoint, "CreateIssueComment", target, req, opts, func(result WriteResult[Comment]) (WriteResult[Comment], error) {
 		comment := result.Record
 		if strings.TrimSpace(comment.ID) == "" {
 			return WriteResult[Comment]{}, &ErrSchemaDecode{Field: "comment.id", Expected: "note_id or id", Received: "missing"}
@@ -752,6 +756,10 @@ func (c *HTTPClient) CreateIssueComment(ctx context.Context, req CreateIssueComm
 		result.ParentIssueID = comment.IssueID
 		return result, nil
 	})
+	if err != nil {
+		return result, ErrWriteMutationPhase{Endpoint: endpoint, Phase: "post", MutationAttempted: attempted, Cause: err}
+	}
+	return result, nil
 }
 
 func (c *HTTPClient) UpdateIssueComment(ctx context.Context, req UpdateIssueCommentRequest, opts WriteOptions) (WriteResult[Comment], error) {
@@ -815,8 +823,12 @@ func (c *HTTPClient) CreatePRComment(ctx context.Context, req CreatePRCommentReq
 		return WriteResult[PRComment]{}, err
 	}
 	opts.singleTransportAttempt = true
+	opts.noRedirect = true
+	attempted := false
+	opts.beforeTransportAttempt = func() { attempted = true }
+	endpoint := createPRCommentEndpoint(req.Owner, req.Repo, req.Number)
 	target := req.Owner + "/" + req.Repo + "/pulls/" + strconv.Itoa(req.Number)
-	return writeConfirmedSchemaJSON[PRComment](ctx, c, http.MethodPost, createPRCommentEndpoint(req.Owner, req.Repo, req.Number), "CreatePRComment", target, req, opts, func(result WriteResult[PRComment]) (WriteResult[PRComment], error) {
+	result, err := writeConfirmedSchemaJSON[PRComment](ctx, c, http.MethodPost, endpoint, "CreatePRComment", target, req, opts, func(result WriteResult[PRComment]) (WriteResult[PRComment], error) {
 		comment := result.Record
 		if strings.TrimSpace(comment.ID) == "" {
 			return WriteResult[PRComment]{}, &ErrSchemaDecode{Field: "pr_comment.id", Expected: "note_id or id", Received: "missing"}
@@ -831,6 +843,10 @@ func (c *HTTPClient) CreatePRComment(ctx context.Context, req CreatePRCommentReq
 		result.ParentIssueID = comment.DiscussionID
 		return result, nil
 	})
+	if err != nil {
+		return result, ErrWriteMutationPhase{Endpoint: endpoint, Phase: "post", MutationAttempted: attempted, Cause: err}
+	}
+	return result, nil
 }
 
 func (c *HTTPClient) CreatePRReviewComment(ctx context.Context, req CreatePRReviewCommentRequest, opts WriteOptions) (WriteResult[PRComment], error) {
@@ -1524,6 +1540,7 @@ type requestOptions struct {
 	idempotencyKey   string
 	localPayload     []byte
 	noRetry          bool
+	noRedirect       bool
 	beforeAttempt    func()
 }
 
@@ -1781,7 +1798,7 @@ func writeConfirmedWithDecoder[T any](ctx context.Context, c *HTTPClient, method
 	if strings.TrimSpace(key) == "" {
 		return WriteResult[T]{}, ErrValidationFailed{Field: "idempotency_key", Message: "idempotency key is required"}
 	}
-	respBody, headers, err := c.bytesWithOptions(ctx, method, endpoint, nil, body, requestOptions{idempotencyKey: key, localPayload: body, noRetry: opts.singleTransportAttempt, beforeAttempt: opts.beforeTransportAttempt})
+	respBody, headers, err := c.bytesWithOptions(ctx, method, endpoint, nil, body, requestOptions{idempotencyKey: key, localPayload: body, noRetry: opts.singleTransportAttempt, noRedirect: opts.noRedirect, beforeAttempt: opts.beforeTransportAttempt})
 	if err != nil {
 		return WriteResult[T]{}, err
 	}
@@ -2480,6 +2497,9 @@ func (c *HTTPClient) do(ctx context.Context, method, endpoint string, values url
 	// Copy only the client configuration; reuse the original transport, jar,
 	// redirect policy and timeout. Never mutate the shared client's transport.
 	client := *c.client
+	if opts.noRedirect {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	client.Transport = httpAttemptTransport{inner: c.client.Transport, attempt: opts.metricAttempt}
 	return client.Do(req)
 }

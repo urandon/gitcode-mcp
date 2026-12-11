@@ -984,6 +984,7 @@ type WriteCommandRequest struct {
 	Labels         []string  `json:"labels,omitempty"`
 	Strategy       string    `json:"strategy,omitempty"`
 	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	RecoverOnly    bool      `json:"recover_only,omitempty"`
 
 	pushMirrorPreviousStatus  string
 	idempotencyFingerprint    string

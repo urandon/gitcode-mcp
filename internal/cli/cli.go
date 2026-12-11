@@ -291,6 +291,7 @@ type options struct {
 	profile                      string
 	asset                        multiFlag
 	idempotencyKey               string
+	recoverOnly                  bool
 	planID                       string
 	dryRun                       bool
 	live                         bool
@@ -894,6 +895,9 @@ func parseOptions(command string, args []string) (options, []string, error) {
 	flags.Var(&opts.asset, "asset", "release asset link as name=url")
 	flags.Var(&opts.asset, "asset-url", "release asset link as name=url")
 	flags.StringVar(&opts.idempotencyKey, "idempotency-key", "", "idempotency key")
+	if command == "add-issue-comment" || command == "add-pr-comment" {
+		flags.BoolVar(&opts.recoverOnly, "recover-only", false, "inspect the original comment receipt and allow GET-only readback; never POST")
+	}
 	flags.StringVar(&opts.planID, "plan-id", "", "exact rendered plan id")
 	flags.BoolVar(&opts.dryRun, "dry-run", false, "validate write without mutation")
 	flags.BoolVar(&opts.live, "live", false, "execute live write")
@@ -3485,6 +3489,9 @@ func validateWriteOptions(command string, opts options) error {
 	if opts.live && opts.dryRun {
 		return service.ErrInvalidQuery{Field: "write_mode", Message: "--live conflicts with --dry-run"}
 	}
+	if opts.recoverOnly && (opts.dryRun || strings.TrimSpace(opts.idempotencyKey) == "") {
+		return service.ErrInvalidQuery{Field: "recover_only", Message: "--recover-only requires the original --idempotency-key and cannot be combined with --dry-run"}
+	}
 	if command == "trigger-push-mirror" && !opts.live && !opts.dryRun {
 		return service.ErrInvalidQuery{Field: "write_mode", Message: "trigger-push-mirror requires --live or --dry-run"}
 	}
@@ -4321,7 +4328,7 @@ func writeRequest(opts options) service.WriteCommandRequest {
 	if !opts.dryRun {
 		mode = service.WriteModeLive
 	}
-	return service.WriteCommandRequest{RepoID: opts.repo, Repo: opts.repo, Mode: mode, ID: opts.id, IssueID: opts.issueID, Number: opts.number, CommentID: opts.commentID, DiscussionID: opts.discussionID, ParentID: opts.parentID, Slug: opts.slug, Path: opts.path, Line: opts.line, StartLine: opts.startLine, EndLine: opts.endLine, Position: opts.position, Sha: opts.sha, Title: opts.title, Body: opts.body, Description: opts.description, DueOn: opts.dueOn, Milestone: opts.milestone, ClearMilestone: opts.clearMilestone, Head: opts.head, Base: opts.base, State: opts.state, Label: opts.label, Color: opts.color, Labels: labels, Strategy: opts.strategy, IdempotencyKey: opts.idempotencyKey}
+	return service.WriteCommandRequest{RepoID: opts.repo, Repo: opts.repo, Mode: mode, ID: opts.id, IssueID: opts.issueID, Number: opts.number, CommentID: opts.commentID, DiscussionID: opts.discussionID, ParentID: opts.parentID, Slug: opts.slug, Path: opts.path, Line: opts.line, StartLine: opts.startLine, EndLine: opts.endLine, Position: opts.position, Sha: opts.sha, Title: opts.title, Body: opts.body, Description: opts.description, DueOn: opts.dueOn, Milestone: opts.milestone, ClearMilestone: opts.clearMilestone, Head: opts.head, Base: opts.base, State: opts.state, Label: opts.label, Color: opts.color, Labels: labels, Strategy: opts.strategy, IdempotencyKey: opts.idempotencyKey, RecoverOnly: opts.recoverOnly}
 }
 
 func publishReleaseRequest(opts options) (service.PublishReleaseRequest, error) {
@@ -4752,6 +4759,12 @@ func writeCommandErrorWithSyncFailure(stderr io.Writer, format string, plan star
 		// this fixed, safe read-only recovery guidance in both output formats.
 		message += "; bounded writer wait exhausted; retry the same targeted sync after the writer completes, not the preceding comment write"
 	}
+	var writeFailure service.ErrWriteFailure
+	commentRecovery := errors.As(err, &writeFailure) && writeFailure.CommentRecovery != nil
+	if commentRecovery {
+		failureClass = writeFailure.Code
+		message = writeFailure.CommentRecovery.Evidence + " " + writeFailure.Reconciliation
+	}
 	if format == "json" {
 		payload := map[string]any{"error": message, "exit_code": code, "failure_class": failureClass}
 		if work != nil {
@@ -4777,6 +4790,11 @@ func writeCommandErrorWithSyncFailure(stderr io.Writer, format string, plan star
 			if len(diagnostic.Context) > 0 {
 				payload["context"] = diagnostic.Context
 			}
+		}
+		if commentRecovery {
+			payload["comment_recovery"] = writeFailure.CommentRecovery
+			payload["retryable"] = false      // A normal submission is not the recovery action.
+			delete(payload, "http_attempted") // A past POST is not evidence that this recovery call used HTTP.
 		}
 		_ = json.NewEncoder(stderr).Encode(payload)
 		return code
@@ -6298,6 +6316,7 @@ func printCommandHelp(command string, w io.Writer) {
 	case "add-issue-comment":
 		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO (--number N | --issue-id ISSUE_OR_ALIAS) (--body BODY | --body-file PATH|-) [--idempotency-key KEY]\n\n", command)
 		fmt.Fprintln(w, "Add a comment to an issue. Executes live by default; use --dry-run for no-mutation validation.")
+		fmt.Fprintln(w, "Use --recover-only with the original --idempotency-key, body, target and cache to inspect an existing receipt without posting.")
 		fmt.Fprintln(w, "Use --body-file for multiline Markdown; CRLF/CR are normalized to LF and trailing newlines are preserved.")
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo REPO         repository id (required)")
@@ -6314,6 +6333,7 @@ func printCommandHelp(command string, w io.Writer) {
 	case "add-pr-comment":
 		fmt.Fprintf(w, "Usage: gitcode-mcp %s --repo REPO --number N (--body BODY | --body-file PATH|-) [--idempotency-key KEY]\n\n", command)
 		fmt.Fprintln(w, "Add a comment to a pull request. Executes live by default; use --dry-run for no-mutation validation.")
+		fmt.Fprintln(w, "Use --recover-only with the original --idempotency-key, body, target and cache to inspect an existing receipt without posting.")
 		fmt.Fprintln(w, "Use --body-file for multiline Markdown; CRLF/CR are normalized to LF and trailing newlines are preserved.")
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo REPO         repository id (required)")
