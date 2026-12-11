@@ -2671,7 +2671,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 	case "list":
 		results, err := svc.ListSources(ctx, service.ListSourcesRequest{RepoID: opts.repo, Kind: opts.kind, Status: opts.status, Provenance: opts.provenance, Labels: opts.filterLabels, LabelsMatch: opts.labelsMatch, TitleContains: opts.titleContains, Limit: opts.limit, Offset: opts.offset})
 		if err != nil {
-			return writeError(stderr, opts.format, err)
+			return writeCachedReadError(stderr, opts, plan, err)
 		}
 		return render(stdout, opts.format, results, renderListText)
 	case "get":
@@ -2681,7 +2681,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 		}
 		result, err := svc.GetSource(ctx, service.GetSourceRequest{RepoID: opts.repo, ID: id, View: service.CachedReadView(opts.readView), BodyOffset: opts.bodyOffset, MaxBytes: opts.detailBytes})
 		if err != nil {
-			return writeError(stderr, opts.format, err)
+			return writeCachedReadError(stderr, opts, plan, err)
 		}
 		return render(stdout, opts.format, result, renderGetText)
 	case "backlinks":
@@ -2691,7 +2691,7 @@ func dispatch(ctx context.Context, svc queryService, command string, args []stri
 		}
 		results, err := svc.GetBacklinks(ctx, service.GetBacklinksRequest{RepoID: opts.repo, ID: id, Limit: opts.limit, Offset: opts.offset})
 		if err != nil {
-			return writeError(stderr, opts.format, err)
+			return writeCachedReadError(stderr, opts, plan, err)
 		}
 		return render(stdout, opts.format, results, renderBacklinksText)
 	case "relationships":

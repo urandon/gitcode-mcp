@@ -251,6 +251,13 @@ func (s *SQLiteStore) GetSourceBodyWindow(ctx context.Context, repoID, id string
 	return source, err
 }
 
+// HasRepositorySources tests local presence without hydrating a source body.
+func (s *SQLiteStore) HasRepositorySources(ctx context.Context, repoID string) (bool, error) {
+	var present bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE repo_id = ?)`, repoID).Scan(&present)
+	return present, err
+}
+
 func (s *SQLiteStore) ListSources(ctx context.Context, filter SourceFilter) ([]Source, error) {
 	query := `SELECT repo_id, id, kind, path, title, body, status, labels, content_hash, provenance, created_at, updated_at FROM sources WHERE (? = '' OR repo_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR status = ?) AND (? = '' OR provenance = ?)`
 	args := []any{filter.RepoID, filter.RepoID, filter.Kind, filter.Kind, filter.Status, filter.Status, filter.Provenance, filter.Provenance}
