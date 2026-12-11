@@ -303,10 +303,12 @@ archive was produced, including by a test that bypassed the shared policy.
 `testdata/ai-ux/cold-agent-prompts.md` is the frozen prompt set for the ten
 qualification cases. The deterministic control uses the real MCP handler,
 an isolated cache, an absent daemon socket and a loopback comment-provider
-fixture. It does not use ambient configuration or provider credentials:
+fixture. The fixture tool policy blocks host diagnostics, maintenance and
+other nonfixture operations in both discovery and execution. It does not use
+ambient configuration or provider credentials:
 
 ```sh
-go test ./internal/mcp -run '^TestAIUXQualificationControls$'
+go test ./internal/mcp -run '^TestAIUXQualification(Controls|NeverExposesAmbientOperations)$'
 ```
 
 For fresh agent trials, start the opt-in fixture bridge and note its loopback
@@ -324,7 +326,8 @@ followed by `/catalog` or `/schema?tool=...` (GET), and `/call` (POST with
 GET `/A/metrics` after the trial. The trial measures the MCP text or structured
 payload, not the tokens shown by a particular client. These projections
 exercise the product response but do not represent native host rendering.
-Stop the bridge after collecting the aggregates.
+Stop the bridge after collecting the aggregates; it also stops after eight
+minutes.
 
 The separate `TestAIUXActiveCacheProbe` requires an explicitly authorized
 database and binding (`GITCODE_MCP_AIUX_CACHE`, `GITCODE_MCP_AIUX_REPO`).

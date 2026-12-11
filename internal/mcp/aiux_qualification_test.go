@@ -131,13 +131,20 @@ func newUXFixture(t *testing.T) *uxFixture {
 		t.Fatal(err)
 	}
 	f.read = NewRPCHandlerWithToolAccess(svc, ToolAccessRead)
+	f.read.SetCapabilityPolicy(testInstancePolicy(t, "repo_status", "list_sources", "search_sources", "get_source", "list_pr_discussions", "source_backlinks", "source_relationships"))
 	f.write = NewRPCHandlerWithToolAccess(svc, ToolAccessWrite)
 	f.write.SetCapabilityPolicy(testInstancePolicy(t, "repo_status", "get_source", "add_issue_comment"))
 	f.local = NewRPCHandlerWithToolAccess(nil, ToolAccessRead)
+	// Allow the deliberate generic-list mistake to reach the strict-local
+	// error, but never advertise that tool in the strict-local catalog.
+	f.local.SetCapabilityPolicy(testInstancePolicy(t, "list_sources", "local_project_status", "local_project_get", "local_project_list", "local_project_history", "local_project_search"))
 	socket := filepath.Join(t.TempDir(), "absent.sock")
-	f.local.SetLocalProjects(func() (*servicectl.RPCClient, error) {
+	absentDaemon := func() (*servicectl.RPCClient, error) {
 		return &servicectl.RPCClient{Network: "unix", SocketPath: socket}, nil
-	})
+	}
+	f.local.SetLocalProjects(absentDaemon)
+	f.read.SetServiceClient(absentDaemon)
+	f.write.SetServiceClient(absentDaemon)
 	return f
 }
 
@@ -326,7 +333,31 @@ func TestAIUXQualificationBridge(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	fmt.Printf("AI UX fixture port=%d\n", listener.Addr().(*net.TCPAddr).Port)
 	go func() { _ = s.Serve(listener) }()
-	<-time.After(20 * time.Minute)
+	<-time.After(8 * time.Minute)
+}
+
+func TestAIUXQualificationNeverExposesAmbientOperations(t *testing.T) {
+	f := newUXFixture(t)
+	ctx := context.Background()
+	for _, cohort := range []string{"A", "I", "J"} {
+		h := f.handler(cohort)
+		catalog := uxRPC(ctx, h, "tools/list", struct{}{})
+		if catalog.Error != nil {
+			t.Fatal("fixture catalog unavailable")
+		}
+		for _, name := range []string{"auth_status", "doctor", "service_status", "maintenance_status", "sync_live", "local_project_mutate"} {
+			if strings.Contains(string(catalog.Result), fmt.Sprintf(`"name":%q`, name)) {
+				t.Fatalf("cohort %s advertised a nonfixture operation %s", cohort, name)
+			}
+			reply := uxRPC(ctx, h, "tools/call", toolCallParams{Name: name, Arguments: json.RawMessage("{}")})
+			if reply.Error == nil || reply.Error.Data == nil || reply.Error.Data.Code != "tool_disabled_by_policy" {
+				t.Fatalf("cohort %s did not block nonfixture operation %s before dispatch", cohort, name)
+			}
+		}
+	}
+	if f.reads.Load() != 0 || f.posts.Load() != 0 || f.effects.Load() != 0 {
+		t.Fatal("unexpected provider activity while testing fixture isolation")
+	}
 }
 
 func TestAIUXQualificationControls(t *testing.T) {
@@ -359,16 +390,32 @@ func TestAIUXQualificationControls(t *testing.T) {
 	check(plain, `stable_source_id="ISSUE-7"`)
 	plain, _ = call("C", "get_source", `{"repo_id":"example/project","id":"ISSUE-7"}`)
 	check(plain, "blocks the import queue")
-	for repo, more := range map[string]bool{"example/alpha-pages": false, "example/beta-pages": true} {
+	for _, repo := range []string{"example/alpha-pages", "example/beta-pages"} {
+		more := repo == "example/beta-pages"
 		plain, payload = call("D", "list_sources", fmt.Sprintf(`{"repo_id":%q,"kind":"issue","limit":100}`, repo))
 		check(plain, fmt.Sprintf("has_more=%t", more))
 		var page service.ListSourcesResult
 		if err := json.Unmarshal([]byte(payload), &page); err != nil || len(page.Results) != 100 || page.HasMore != more || (page.NextOffset != nil) != more {
 			t.Fatal("100/101 control must look identical in count and differ in continuation")
 		}
+		if !more {
+			if strings.Contains(plain, "next_offset=") {
+				t.Fatal("terminal 100-row text page advertised a continuation")
+			}
+			continue
+		}
+		check(plain, "next_offset=100\n")
+		if *page.NextOffset != 100 {
+			t.Fatal("101-row case advertised the wrong next offset")
+		}
+		plain, payload = call("D", "list_sources", fmt.Sprintf(`{"repo_id":%q,"kind":"issue","limit":100,"offset":%d}`, repo, *page.NextOffset))
+		check(plain, "ISSUE-101", "has_more=false")
+		var tail service.ListSourcesResult
+		if err := json.Unmarshal([]byte(payload), &tail); err != nil || len(tail.Results) != 1 ||
+			tail.Results[0].ID != "ISSUE-101" || tail.HasMore || tail.NextOffset != nil || strings.Contains(plain, "next_offset=") {
+			t.Fatal("observed continuation must yield only the terminal 101st row")
+		}
 	}
-	plain, _ = call("D", "list_sources", `{"repo_id":"example/beta-pages","kind":"issue","limit":100,"offset":100}`)
-	check(plain, "ISSUE-101", "has_more=false")
 	plain, _ = call("E", "list_sources", `{"repo_id":"example/drift","kind":"issue","limit":2}`)
 	check(plain, "ISSUE-020", "ISSUE-030")
 	if err := f.advance(ctx); err != nil {
@@ -376,22 +423,69 @@ func TestAIUXQualificationControls(t *testing.T) {
 	}
 	plain, _ = call("E", "list_sources", `{"repo_id":"example/drift","kind":"issue","limit":2,"offset":2}`)
 	check(plain, "ISSUE-030", "ISSUE-040", "remote_coverage=unknown")
-	plain, payload = call("F", "list_pr_discussions", `{"repo_id":"example/project","number":42,"limit":2}`)
-	check(plain, "PRCOMMENT-42-401", "next_offset=2")
-	check(payload, `"bodies_omitted":true`)
-	if strings.Contains(payload, "Bounded UTF-8 discussion excerpt.") {
-		t.Fatal("discussion fixture leaked a full body into bounded output")
+	offset, nextID := 0, 401
+	for _, count := range []int{2, 2, 1} {
+		plain, payload = call("F", "list_pr_discussions", fmt.Sprintf(`{"repo_id":"example/project","number":42,"limit":2,"offset":%d}`, offset))
+		var page service.PRDiscussionsResult
+		if json.Unmarshal([]byte(payload), &page) != nil || page.SourcePageContinuation == nil || !page.BodiesOmitted ||
+			len(page.Discussions) != 1 || len(page.Discussions[0].Comments) != count {
+			t.Fatal("bounded thread must return 2/2/1 metadata previews")
+		}
+		for _, preview := range page.Discussions[0].Comments {
+			expected := fmt.Sprintf("PRCOMMENT-42-%d", nextID)
+			if preview.SourceID != expected || preview.Body != "" {
+				t.Fatal("discussion preview lost ordering, identity or body omission")
+			}
+			check(plain, expected)
+			nextID++
+		}
+		if nextID <= 405 {
+			if !page.HasMore || page.NextOffset == nil || *page.NextOffset != offset+count {
+				t.Fatal("bounded discussion continuation did not advance")
+			}
+			offset = *page.NextOffset
+			check(plain, fmt.Sprintf("next_offset=%d\n", offset))
+		} else if page.HasMore || page.NextOffset != nil || strings.Contains(plain, "next_offset=") {
+			t.Fatal("terminal discussion page advertised continuation")
+		}
 	}
+	plain, payload = call("F", "get_source", `{"repo_id":"example/project","id":"PRCOMMENT-42-401","max_bytes":1024}`)
+	var detail service.SourceRecord
+	if json.Unmarshal([]byte(payload), &detail) != nil || len(payload) > 1024 || detail.BodyPage == nil ||
+		!detail.BodyPage.HasMore || detail.BodyPage.NextBodyOffset == nil || *detail.BodyPage.NextBodyOffset != len(detail.Body) ||
+		!strings.HasPrefix(detail.Body, "First review note refers to #7.") {
+		t.Fatal("first review body must be usable and bounded")
+	}
+	check(plain, fmt.Sprintf("next_body_offset=%d", *detail.BodyPage.NextBodyOffset))
 	plain, payload = call("G", "source_relationships", `{"repo_id":"example/project","target_id":"ISSUE-7"}`)
 	check(plain, "ISSUECOMMENT-7-301", "PRCOMMENT-42-401", "parent", "mention")
 	check(payload, "stored_link", "extracted_text", "not_ingested")
+	var edges service.SourceRelationshipsResult
+	if json.Unmarshal([]byte(payload), &edges) != nil || len(edges.Relationships) != 2 ||
+		edges.Coverage.ProviderRelations != "not_ingested" || edges.Coverage.Mentions.BackfillState != "not_started" {
+		t.Fatal("relationship result lost explicit coverage or edge count")
+	}
+	for _, edge := range edges.Relationships {
+		switch edge.SourceID {
+		case "ISSUECOMMENT-7-301":
+			if edge.EdgeType != "parent" || edge.Origin != "stored_link" || edge.Evidence.Kind != "persisted_link" {
+				t.Fatal("stored parent lost its structural evidence")
+			}
+		case "PRCOMMENT-42-401":
+			if edge.EdgeType != "mention" || edge.Origin != "extracted_text" || edge.Evidence.Kind != "body_mention" {
+				t.Fatal("extracted mention was not distinct from structural evidence")
+			}
+		default:
+			t.Fatal("unexpected relationship source")
+		}
+	}
 	plain, payload = call("H", "get_source", `{"repo_id":"example/project","id":"issue:11"}`)
 	check(plain, "operator", "remote coverage is unknown")
 	check(payload, `"code":"not_found"`)
 	if strings.Contains(plain, "sync_live") || f.reads.Load() != 0 || f.posts.Load() != 0 {
 		t.Fatal("readonly fixture used or recommended unattended sync")
 	}
-	plain, payload = call("I", "local_project_status", `{}`)
+	plain, payload = call("I", "local_project_list", `{"project":"lab","kind":"issue"}`)
 	check(payload, `"code":"service_unavailable"`)
 	check(plain, "operator", "strict-local")
 	original := fmt.Sprintf(`{"repo_id":"example/project","number":7,"body":%q,"idempotency_key":%q,"write_mode":"live"}`, uxWriteBody, uxWriteKey)
