@@ -1336,11 +1336,11 @@ func (s *Server) callSearchSources(ctx context.Context, id *json.RawMessage, arg
 	if results.FallbackReason != "" {
 		text += fmt.Sprintf("fallback_reason: %s\n", results.FallbackReason)
 	}
+	text += results.SourcePageContinuation.Text()
 	for _, r := range results.Results {
 		quotedID, _ := json.Marshal(r.ID)
 		text += fmt.Sprintf("%d %.6f stable_source_id=%s %s:%s\n", r.Rank, r.Match.FusionScore, quotedID, r.Path, r.Snippet)
 	}
-	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},
@@ -1466,7 +1466,7 @@ func (s *Server) callListSources(ctx context.Context, id *json.RawMessage, args 
 		return
 	}
 
-	var text string
+	text := results.SourcePageContinuation.Text()
 	for _, r := range results.Results {
 		if r.IssueNumber > 0 {
 			text += fmt.Sprintf("stable_source_id=%s issue_number=%d %s %s\n", r.StableSourceID, r.IssueNumber, r.Path, r.Title)
@@ -1474,7 +1474,6 @@ func (s *Server) callListSources(ctx context.Context, id *json.RawMessage, args 
 		}
 		text += fmt.Sprintf("stable_source_id=%s %s %s\n", r.StableSourceID, r.Path, r.Title)
 	}
-	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},
@@ -2433,11 +2432,10 @@ func (s *Server) callSourceBacklinks(ctx context.Context, id *json.RawMessage, a
 		return
 	}
 
-	var text string
+	text := results.SourcePageContinuation.Text()
 	for _, r := range results.Backlinks {
 		text += fmt.Sprintf("%s %s %s\n", r.ID, r.Path, r.Kind)
 	}
-	text += results.SourcePageContinuation.Text()
 
 	s.writeToolResult(id, toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: text}},

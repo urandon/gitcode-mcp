@@ -4424,6 +4424,7 @@ func renderSearchText(w io.Writer, result service.SearchSourcesResult) {
 		fmt.Fprintf(w, "fallback_reason: %s\n", result.FallbackReason)
 	}
 	fmt.Fprintf(w, "coverage: %d/%d embedded, %d missing, %d stale\n", result.Coverage.EmbeddedChunks, result.Coverage.EligibleChunks, result.Coverage.MissingChunks, result.Coverage.StaleChunks)
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 	for _, item := range result.Results {
 		line := 0
 		if item.LineStart != nil {
@@ -4431,10 +4432,10 @@ func renderSearchText(w io.Writer, result service.SearchSourcesResult) {
 		}
 		fmt.Fprintf(w, "%d %.6f %s %s %s:%d:%s\n", item.Rank, item.Match.FusionScore, item.RepoID, item.ID, item.Path, line, item.Snippet)
 	}
-	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderListText(w io.Writer, result service.ListSourcesResult) {
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 	for _, item := range result.Results {
 		if item.IssueNumber > 0 {
 			fmt.Fprintf(w, "%s stable_source_id=%s issue_number=%d %s %s %s %s\n", item.RepoID, item.StableSourceID, item.IssueNumber, item.Kind, item.Status, item.Path, item.Title)
@@ -4442,7 +4443,6 @@ func renderListText(w io.Writer, result service.ListSourcesResult) {
 		}
 		fmt.Fprintf(w, "%s stable_source_id=%s %s %s %s %s\n", item.RepoID, item.StableSourceID, item.Kind, item.Status, item.Path, item.Title)
 	}
-	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderGetText(w io.Writer, result service.SourceRecord) {
@@ -4457,10 +4457,10 @@ func renderGetText(w io.Writer, result service.SourceRecord) {
 }
 
 func renderBacklinksText(w io.Writer, result service.BacklinksResult) {
+	fmt.Fprint(w, result.SourcePageContinuation.Text())
 	for _, item := range result.Backlinks {
 		fmt.Fprintf(w, "%s %s %s %s\n", item.ID, item.Path, item.Title, item.TargetID)
 	}
-	fmt.Fprint(w, result.SourcePageContinuation.Text())
 }
 
 func renderChunkQueryText(w io.Writer, result service.ChunkQueryResult) {

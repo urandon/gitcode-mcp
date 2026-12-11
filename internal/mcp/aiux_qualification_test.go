@@ -393,7 +393,13 @@ func TestAIUXQualificationControls(t *testing.T) {
 	for _, repo := range []string{"example/alpha-pages", "example/beta-pages"} {
 		more := repo == "example/beta-pages"
 		plain, payload = call("D", "list_sources", fmt.Sprintf(`{"repo_id":%q,"kind":"issue","limit":100}`, repo))
-		check(plain, fmt.Sprintf("has_more=%t", more))
+		const displayBudget = 2 << 10
+		if len(plain) <= displayBudget || len(payload) <= displayBudget {
+			t.Fatal("100-row fixture must exceed the simulated display budget")
+		}
+		displayText, displayJSON := plain[:displayBudget], payload[:displayBudget]
+		check(displayText, "page_scope=cached_matches", fmt.Sprintf("has_more=%t", more), "remote_coverage=unknown")
+		check(displayJSON, `"page_scope":"cached_matches"`, fmt.Sprintf(`"has_more":%t`, more), `"remote_coverage":"unknown"`)
 		var page service.ListSourcesResult
 		if err := json.Unmarshal([]byte(payload), &page); err != nil || len(page.Results) != 100 || page.HasMore != more || (page.NextOffset != nil) != more {
 			t.Fatal("100/101 control must look identical in count and differ in continuation")
@@ -404,7 +410,8 @@ func TestAIUXQualificationControls(t *testing.T) {
 			}
 			continue
 		}
-		check(plain, "next_offset=100\n")
+		check(displayText, "next_offset=100\n")
+		check(displayJSON, `"next_offset":100,`)
 		if *page.NextOffset != 100 {
 			t.Fatal("101-row case advertised the wrong next offset")
 		}
