@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"gitcode-mcp/internal/capability"
@@ -131,6 +132,8 @@ func (s *Server) callLocalProject(ctx context.Context, id *json.RawMessage, name
 	def, _ := localProjectToolDefinition(name)
 	var method string
 	var params, result any
+	var listQuery *service.LocalProjectQuery
+	var list []localgit.Entity
 	if name == "local_project_status" {
 		method = "Status"
 		params = &struct{}{}
@@ -156,7 +159,7 @@ func (s *Server) callLocalProject(ctx context.Context, id *json.RawMessage, name
 		case "local_project_list":
 			method = "List"
 			q.Limit = 20
-			result = &[]localgit.Entity{}
+			listQuery, result = q, &list
 		case "local_project_history":
 			method = "History"
 			q.MaxCommits = 64
@@ -198,7 +201,23 @@ func (s *Server) callLocalProject(ctx context.Context, id *json.RawMessage, name
 		writeError(err)
 		return
 	}
-	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: "Local Git project result; exact revisions and replay evidence are in structuredContent."}}, StructuredContent: result})
+	text := "Local Git project result; exact revisions and replay evidence are in structuredContent."
+	if listQuery != nil {
+		text = localProjectListText(*listQuery, list)
+	}
+	s.writeToolResult(id, toolCallResult{Content: []toolContentItem{{Type: "text", Text: text}}, StructuredContent: result})
+}
+
+func localProjectListText(q service.LocalProjectQuery, rows []localgit.Entity) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Local Git project list: project=%q kind=%s offset=%d limit=%d count=%d\n", q.Project, q.Kind, q.Offset, q.Limit, len(rows))
+	if len(rows) == 0 {
+		out.WriteString("No matching entities on this page.\n")
+	}
+	for _, row := range rows {
+		fmt.Fprintf(&out, "id=%s title=%q\n", row.Metadata.ID, row.Metadata.Title)
+	}
+	return out.String()
 }
 func (s *Server) localProjectError(id *json.RawMessage, err error) {
 	code := "local_git_unavailable"

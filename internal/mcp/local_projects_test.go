@@ -7,8 +7,62 @@ import (
 	"strings"
 	"testing"
 
+	"gitcode-mcp/internal/service"
 	"gitcode-mcp/internal/servicectl"
 )
+
+func TestLocalProjectListTextProjection(t *testing.T) {
+	ready, down := localDiscoveryEndpoints(t)
+	for _, tt := range []struct {
+		name, args, header string
+		rows               []string
+	}{
+		{"issue", `{"project":"lab","kind":"issue"}`, `project="lab" kind=issue offset=0 limit=20 count=1`,
+			[]string{`id=ISSUE-1 title="Calibrate fixture queue"`}},
+		{"comment", `{"project":"lab","kind":"comment","limit":1}`, `project="lab" kind=comment offset=0 limit=1 count=1`,
+			[]string{`id=COMMENT-1 title="Check the queue"`}},
+		{"wiki", `{"project":"lab","kind":"wiki","limit":2}`, `project="lab" kind=wiki offset=0 limit=2 count=2`,
+			[]string{`id=DOC-1 title="State \"table\"\t✓"`, `id=DOC-2 title="Operator notes"`}},
+		{"filtered-empty", `{"project":"lab","kind":"issue","status":"closed"}`,
+			`project="lab" kind=issue offset=0 limit=20 count=0`, nil},
+		{"offset-empty", `{"project":"lab","kind":"issue","offset":1}`,
+			`project="lab" kind=issue offset=1 limit=20 count=0`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mcpObservationCall(t, ready, "local_project_list", tt.args)
+			if got.Error != nil {
+				t.Fatal("fixture list read failed")
+			}
+			plain, structured := uxChannels(got)
+			first, rest, _ := strings.Cut(plain, "\n")
+			if !strings.HasSuffix(first, tt.header) {
+				t.Errorf("missing page summary before rows: %q", first)
+			}
+			wantRows := strings.Join(tt.rows, "\n") + "\n"
+			if len(tt.rows) == 0 {
+				wantRows = "No matching entities on this page.\n"
+			}
+			if rest != wantRows {
+				t.Errorf("incorrect text projection: %q", rest)
+			}
+			var q service.LocalProjectQuery
+			if err := json.Unmarshal([]byte(tt.args), &q); err != nil {
+				t.Fatal(err)
+			}
+			if q.Limit == 0 {
+				q.Limit = 20
+			}
+			want, err := json.Marshal(fixtureLocalListPage(q))
+			if err != nil || string(want) != string(structured) {
+				t.Fatal("text projection changed the structured array or citation evidence")
+			}
+		})
+	}
+	got := mcpObservationCall(t, down, "local_project_list", `{"project":"lab","kind":"issue"}`)
+	if got.Error == nil || got.Error.Data == nil || got.Error.Data.Code != "service_unavailable" || len(got.Result) != 0 {
+		t.Fatal("unavailable daemon was incorrectly rendered as a successful empty list")
+	}
+}
 
 func TestLocalProjectDiscoveryPolicyAndClosedArgumentsBeforeIPC(t *testing.T) {
 	for _, access := range []ToolAccess{ToolAccessRead, ToolAccessWrite} {

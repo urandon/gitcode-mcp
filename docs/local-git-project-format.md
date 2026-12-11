@@ -317,6 +317,13 @@ Local MCP discovery is side-effect-free and advertises only:
 | `local_project_history` | `project history` | `project`, `kind`, `id`, optional `max_commits` (default 64, max 256) |
 | `local_project_mutate` | `project mutate` | `project` and closed typed `mutation` with local intent, expected revision/head and caller key |
 
+Successful `local_project_list` text starts with the project, kind, requested
+offset/limit and returned row count. The following lines show stable IDs and
+quoted titles, or explicitly say that this page has no matching entities. The
+count is for this page only, not a total or a continuation signal.
+`structuredContent` still contains the original entity array with bodies and
+exact Git citations; those fields are not copied into the list text.
+
 For example, pass this to `local_project_mutate`:
 
 ```json
