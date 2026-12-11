@@ -664,7 +664,8 @@ func TestAmbiguousTopLevelCommentFailureKeepsIdempotencyFence(t *testing.T) {
 			}
 			_, err = call()
 			var replay ErrWriteFailure
-			if !errors.As(err, &replay) || replay.Code != "write_idempotency_in_progress" {
+			if !errors.As(err, &replay) || replay.Code != "write_ambiguous_remote" ||
+				replay.CommentRecovery == nil || replay.CommentRecovery.Action != "operator_reconcile" {
 				t.Fatalf("replay error=%T %v", err, err)
 			}
 			if got := client.createIssueCommentCalls + client.createPRCommentCalls; got != 1 {
@@ -953,6 +954,7 @@ func TestIssueWriteTargetResolutionIsExplicitAndCacheFirst(t *testing.T) {
 		ParentIssueID:     "4226802",
 		ConfirmedAt:       confirmedAt,
 	}}
+	partialClient.comments = []gitcode.Comment{partialClient.createIssueCommentResult.Record}
 	partialSvc := NewWithClient(partialStore, partialClient)
 	partialSvc.providerMode = gitcode.ProviderModeLive
 	partialSvc.writeCredentialPresent = true
@@ -961,7 +963,9 @@ func TestIssueWriteTargetResolutionIsExplicitAndCacheFirst(t *testing.T) {
 		t.Fatal("first partial comment write unexpectedly succeeded")
 	}
 	if result, err := partialSvc.AddComment(ctx, partialReq); err != nil || result.Status != "succeeded" || !result.Replayed || partialClient.createIssueCommentCalls != 1 {
-		t.Fatalf("partial replay result=%#v calls=%d err=%v", result, partialClient.createIssueCommentCalls, err)
+		var failure ErrWriteFailure
+		_ = errors.As(err, &failure)
+		t.Fatalf("partial replay result=%#v calls=%d reads=%d err=%v recovery=%+v", result, partialClient.createIssueCommentCalls, partialClient.commentCalls, err, failure.CommentRecovery)
 	}
 	if _, err := store.ResolveAliasScoped(ctx, "identity-write", cache.RemoteAlias{Type: "gitcode_issue_id", ID: "ISSUE-4226802"}); err == nil {
 		t.Fatal("partial replay created a stable id as a provider alias")
@@ -6329,6 +6333,10 @@ func (f *fakeGitCodeClient) ListIssueComments(_ context.Context, req gitcode.Iss
 	}
 	return gitcode.Page[gitcode.Comment]{Items: f.comments}, nil
 }
+func (f *fakeGitCodeClient) ReadIssueCommentPage(ctx context.Context, req gitcode.IssueRequest) ([]gitcode.Comment, error) {
+	page, err := f.ListIssueComments(ctx, req)
+	return page.Items, err
+}
 func (f *fakeGitCodeClient) ListPRs(_ context.Context, req gitcode.PRListRequest) (gitcode.Page[gitcode.PullRequest], error) {
 	f.listPRCalls++
 	f.listPRRequests = append(f.listPRRequests, req)
@@ -6354,6 +6362,10 @@ func (f *fakeGitCodeClient) ListPRComments(_ context.Context, req gitcode.PRRequ
 		return gitcode.Page[gitcode.PRComment]{Items: f.prCommentsByPR[req.Number]}, nil
 	}
 	return gitcode.Page[gitcode.PRComment]{}, nil
+}
+func (f *fakeGitCodeClient) ReadPRCommentPage(ctx context.Context, req gitcode.PRRequest) ([]gitcode.PRComment, error) {
+	page, err := f.ListPRComments(ctx, req)
+	return page.Items, err
 }
 func (f *fakeGitCodeClient) GetWikiPage(_ context.Context, req gitcode.WikiPageRequest) (gitcode.WikiPage, error) {
 	f.wikiCalls++

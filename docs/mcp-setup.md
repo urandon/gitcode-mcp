@@ -663,6 +663,20 @@ filesystem DSN, URL-style query parameters or fragments, or an arbitrary
 lock-owner hint. `cache_ref` is an opaque correlation value derived from the
 durable cache identity when available.
 
+After an uncertain top-level comment submission, repeat `add_issue_comment`
+or `add_pr_comment` with `write_mode: "recover_only"`, the original key, parent
+and exact body in the original repository and cache. In the CLI, use
+`--recover-only` on `add-issue-comment` or `add-pr-comment`. Recovery-only
+uses the original write permission and credential but never sends a POST,
+even when the receipt is missing. Do not generate a new key after ambiguity.
+
+A saved POST-bound comment ID can be checked with one bounded parent-page
+GET. Only a unique match for the ID, parent, kind and body can settle the audit
+receipt and refresh the cache. An absent page match does not prove remote
+absence, and body text alone is never confirmation. Follow
+`comment_recovery.action` to wait, recover only, check the original cache,
+or involve an operator. A completed same-key replay does not contact GitCode.
+
 Before `add_pr_review_comment` performs a POST, it requires the parent `PR-<number>` record in the selected cache. A missing parent returns typed `parent_pr_not_cached` with an MCP-first targeted-sync remediation (`sync_live` with `pulls=true` and `remote_alias=pr:N`) plus the CLI fallback; no audit claim or provider write has occurred. Retry the review write with the same idempotency key after syncing `pr:N`.
 
 Foreground collection `sync_live` and CLI `sync` share page size 100 (explicit

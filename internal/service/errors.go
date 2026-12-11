@@ -266,6 +266,7 @@ type ErrWriteFailure struct {
 	MutationAttempted    *bool
 	Reconciliation       string
 	ProviderFailureClass string
+	CommentRecovery      *CommentRecovery
 }
 
 func (e ErrWriteFailure) Error() string {

@@ -60,9 +60,13 @@ type writeToolArgs struct {
 }
 
 func writeToolDefinition(cap capability.Capability) toolDefinition {
+	description := cap.Description
+	if cap.ID == "add_issue_comment" || cap.ID == "add_pr_comment" {
+		description += " If a submission response is uncertain, use write_mode=recover_only with the original key, body, parent and cache. Recovery never sends a POST."
+	}
 	return toolDefinition{
 		Name:        cap.MCPName,
-		Description: cap.Description,
+		Description: description,
 		InputSchema: writeToolInputSchema(cap.ID),
 	}
 }
@@ -82,7 +86,7 @@ func writeToolInputSchema(id string) inputSchema {
 	case "create_issue":
 		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"title": {Type: "string", Description: "Issue title.", MinLength: 1}, "body": {Type: "string", Description: "Issue body."}, "labels": {Type: "array", Description: "Issue labels."}, "milestone": {Type: "string", Description: "Milestone remote id, stable MILESTONE-id, or exact title.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "title"}}
 	case "add_issue_comment":
-		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"number": issueNumberSchemaProp(), "issue_id": issueIDSchemaProp(), "body": {Type: "string", Description: "Comment body.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "body"}}
+		return inputSchema{Type: "object", Properties: commentWriteSchemaProps(map[string]schemaProp{"number": issueNumberSchemaProp(), "issue_id": issueIDSchemaProp(), "body": {Type: "string", Description: "Comment body.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "body"}}
 	case "update_issue_comment":
 		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"comment_id": {Type: "string", Description: "Issue comment id.", MinLength: 1}, "number": issueNumberSchemaProp(), "issue_id": issueIDSchemaProp(), "body": {Type: "string", Description: "Updated comment body.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "comment_id", "body"}}
 	case "update_issue":
@@ -115,7 +119,7 @@ func writeToolInputSchema(id string) inputSchema {
 	case "clear_issue_milestone":
 		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"number": issueNumberSchemaProp(), "issue_id": issueIDSchemaProp()}), Required: []string{"repo_id", "write_mode"}}
 	case "add_pr_comment":
-		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"number": {Type: "integer", Description: "Pull request number.", Minimum: float64Ptr(1)}, "body": {Type: "string", Description: "Comment body.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "number", "body"}}
+		return inputSchema{Type: "object", Properties: commentWriteSchemaProps(map[string]schemaProp{"number": {Type: "integer", Description: "Pull request number.", Minimum: float64Ptr(1)}, "body": {Type: "string", Description: "Comment body.", MinLength: 1}}), Required: []string{"repo_id", "write_mode", "number", "body"}}
 	case "add_pr_review_comment":
 		return inputSchema{Type: "object", Properties: writeSchemaProps(map[string]schemaProp{"number": {Type: "integer", Description: "Pull request number.", Minimum: float64Ptr(1)}, "body": {Type: "string", Description: "Comment body.", MinLength: 1}, "path": {Type: "string", Description: "Changed file path.", MinLength: 1}, "line": {Type: "integer", Description: "Required 1-based current-side file line; the adapter derives GitCode provider coordinates.", Minimum: float64Ptr(1)}, "position": {Type: "integer", Description: "Deprecated file-line alias, not a diff-hunk offset; omit it or make it equal line.", Minimum: float64Ptr(1)}, "start_line": {Type: "integer", Description: "Optional range start line; must be at or before line.", Minimum: float64Ptr(1)}, "end_line": {Type: "integer", Description: "Optional range end line; must equal the anchor line.", Minimum: float64Ptr(1)}}), Required: []string{"repo_id", "write_mode", "number", "body", "path", "line"}}
 	case "reply_pr_review_comment":
@@ -339,14 +343,22 @@ func (s *Server) callCreateIssue(ctx context.Context, id *json.RawMessage, args 
 	})
 }
 
+func commentWriteSchemaProps(fields map[string]schemaProp) map[string]schemaProp {
+	props := writeSchemaProps(fields)
+	props["write_mode"] = schemaProp{Type: "string", Enum: []string{"live", "recover_only"}, Description: "live submits; recover_only checks the original receipt and may perform GET-only readback. It never submits, even with no receipt."}
+	props["idempotency_key"] = schemaProp{Type: "string", Description: "Use the original key, body, parent and cache for recover_only; never replace the key after an uncertain submission."}
+	return props
+}
+
 func (s *Server) callAddIssueComment(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
 	s.callWriteTool(ctx, id, args, s.svc.AddComment, func(a writeToolArgs) service.WriteCommandRequest {
 		req := writeRequestFromArgs(a)
 		req.Number = a.Number
 		req.IssueID = a.IssueID
 		req.Body = a.Body
+		req.RecoverOnly = strings.TrimSpace(a.WriteMode) == "recover_only"
 		return req
-	})
+	}, true)
 }
 
 func (s *Server) callUpdateIssueComment(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
@@ -559,8 +571,9 @@ func (s *Server) callAddPRComment(ctx context.Context, id *json.RawMessage, args
 		req := writeRequestFromArgs(a)
 		req.Number = a.Number
 		req.Body = a.Body
+		req.RecoverOnly = strings.TrimSpace(a.WriteMode) == "recover_only"
 		return req
-	})
+	}, true)
 }
 
 func (s *Server) callAddPRReviewComment(ctx context.Context, id *json.RawMessage, args json.RawMessage) {
@@ -648,17 +661,17 @@ func (s *Server) callAddLabel(ctx context.Context, id *json.RawMessage, args jso
 	})
 }
 
-func (s *Server) callWriteTool(ctx context.Context, id *json.RawMessage, args json.RawMessage, handler func(context.Context, service.WriteCommandRequest) (service.WriteCommandResult, error), build func(writeToolArgs) service.WriteCommandRequest) {
+func (s *Server) callWriteTool(ctx context.Context, id *json.RawMessage, args json.RawMessage, handler func(context.Context, service.WriteCommandRequest) (service.WriteCommandResult, error), build func(writeToolArgs) service.WriteCommandRequest, allowCommentRecovery ...bool) {
 	s.callValidatedWriteTool(ctx, id, args, handler, build, func(a writeToolArgs) string {
 		strategy := strings.TrimSpace(a.Strategy)
 		if strategy != "" && strategy != "auto" && strategy != "description_fallback" {
 			return "strategy must be auto or description_fallback"
 		}
 		return ""
-	})
+	}, allowCommentRecovery...)
 }
 
-func (s *Server) callValidatedWriteTool(ctx context.Context, id *json.RawMessage, args json.RawMessage, handler func(context.Context, service.WriteCommandRequest) (service.WriteCommandResult, error), build func(writeToolArgs) service.WriteCommandRequest, validate func(writeToolArgs) string) {
+func (s *Server) callValidatedWriteTool(ctx context.Context, id *json.RawMessage, args json.RawMessage, handler func(context.Context, service.WriteCommandRequest) (service.WriteCommandResult, error), build func(writeToolArgs) service.WriteCommandRequest, validate func(writeToolArgs) string, allowCommentRecovery ...bool) {
 	var a writeToolArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "arguments must be a valid object"})
@@ -668,8 +681,14 @@ func (s *Server) callValidatedWriteTool(ctx context.Context, id *json.RawMessage
 		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "repo_id is required"})
 		return
 	}
-	if strings.TrimSpace(a.WriteMode) != string(service.WriteModeLive) {
+	mode := strings.TrimSpace(a.WriteMode)
+	recovery := len(allowCommentRecovery) != 0 && allowCommentRecovery[0] && mode == "recover_only"
+	if mode != string(service.WriteModeLive) && !recovery {
 		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "write_mode must be live"})
+		return
+	}
+	if recovery && strings.TrimSpace(a.IdempotencyKey) == "" {
+		s.writeError(id, -32602, "Invalid params", &errorData{Code: "invalid_arguments", Message: "recover_only requires the original idempotency_key"})
 		return
 	}
 	if message := validate(a); message != "" {

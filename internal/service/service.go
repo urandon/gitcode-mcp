@@ -5855,6 +5855,9 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 	if req.Mode != WriteModeDryRun && req.Mode != WriteModeLive {
 		return WriteCommandResult{}, ErrInvalidQuery{Field: "write_mode", Message: "exactly one of dry_run or live is required"}
 	}
+	if req.RecoverOnly && (!isTopLevelCommentCommand(command) || req.Mode != WriteModeLive || strings.TrimSpace(req.IdempotencyKey) == "") {
+		return WriteCommandResult{}, ErrInvalidQuery{Field: "recover_only", Message: "recovery requires a top-level live comment command and the original idempotency key"}
+	}
 	key, fingerprint := writeIdempotency(command, req)
 	base := WriteCommandResult{Command: command, RepoID: route.RepoID, Status: "dry_run_valid", ID: writeTargetID(req), IdempotencyKey: key, SourceFingerprint: fingerprint, Evidence: "validated write command", GeneratedAt: s.now().UTC()}
 	applyWriteIssueIdentity(&base, command, req, req.IssueID, 0)
@@ -5879,6 +5882,9 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 	}
 	if !s.hasWriteCredential() {
 		return WriteCommandResult{}, ErrWriteFailure{Code: "write_missing_credential", RepoID: route.RepoID, IdempotencyKey: key}
+	}
+	if isTopLevelCommentCommand(command) {
+		return s.executeTopLevelCommentWrite(ctx, command, route, req, base)
 	}
 	if command == "create-repo-label" {
 		return s.executeRepositoryLabelWrite(ctx, route, req, base)
@@ -5991,9 +5997,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 	mergePRClaimed := false
 	var mergePRClaimCreatedAt time.Time
 	var mergePRAuditStore auditGenerationClaimStore
-	var topLevelCommentClaimMetadata map[string]string
-	var topLevelCommentClaimRecordID string
-	var topLevelCommentClaimRemoteType string
 	if command == "update-issue" {
 		req.beforeIssueUpdateMutation = func(preimage gitcode.Issue) error {
 			metadata := issueUpdatePreimageMetadata(preimage)
@@ -6112,7 +6115,7 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 		}
 	}
 	var primaryCreationClaim cache.AuditTrailEntry
-	if command == "create-issue" || command == "create-pr" || command == "add-comment" || command == "add-pr-comment" || command == "add-pr-review-comment" {
+	if command == "create-issue" || command == "create-pr" || command == "add-pr-review-comment" {
 		remoteType := "issue"
 		recordID := fallbackSourceID("issue", fingerprint)
 		message := "remote issue creation pending confirmation"
@@ -6121,14 +6124,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 			remoteType = "pull_request"
 			recordID = fallbackSourceID("pull_request", fingerprint)
 			message = "remote pull request creation pending confirmation"
-		case "add-comment":
-			remoteType = "issue_comment"
-			recordID = fallbackSourceID("issue_comment", fingerprint)
-			message = "remote issue comment pending confirmation"
-		case "add-pr-comment":
-			remoteType = "pr_comment"
-			recordID = fallbackSourceID("pr_comment", fingerprint)
-			message = "remote pull request comment pending confirmation"
 		case "add-pr-review-comment":
 			remoteType = "pr_comment"
 			recordID = fallbackSourceID("pr_comment", fingerprint)
@@ -6144,11 +6139,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 		}
 		if req.Number > 0 {
 			metadata["remote_number"] = strconv.Itoa(req.Number)
-		}
-		if isTopLevelCommentCommand(command) {
-			topLevelCommentClaimMetadata = cloneStringMap(metadata)
-			topLevelCommentClaimRecordID = recordID
-			topLevelCommentClaimRemoteType = remoteType
 		}
 		entry := audit.WithRequestMetadata(
 			audit.InProgress(route.RepoID, key, command, recordID, remoteType, "", fingerprint, message, s.now().UTC()),
@@ -6180,8 +6170,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 			if !claimed {
 				return WriteCommandResult{}, ErrWriteFailure{Code: "write_idempotency_in_progress", RepoID: route.RepoID, IdempotencyKey: key}
 			}
-		} else if command == "create-pr" || command == "add-comment" || command == "add-pr-comment" {
-			return WriteCommandResult{}, ErrWriteFailure{Code: "write_audit_start_failed", RepoID: route.RepoID, IdempotencyKey: key, Cause: errors.New("atomic audit claim support is unavailable")}
 		} else if err := s.store.RecordAuditEvent(ctx, entry); err != nil {
 			return WriteCommandResult{}, ErrWriteFailure{Code: "write_audit_start_failed", RepoID: route.RepoID, IdempotencyKey: key, Cause: err}
 		}
@@ -6222,13 +6210,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 				// Keep the pre-POST claim instead of enabling a blind creation.
 				return WriteCommandResult{}, ErrWriteFailure{Code: "write_ambiguous_remote", RepoID: route.RepoID, IdempotencyKey: key, Cause: err}
 			}
-		}
-		if isTopLevelCommentCommand(command) && remoteID == "" && !safeTopLevelCommentFailure(err) {
-			metadata := cloneStringMap(topLevelCommentClaimMetadata)
-			metadata["write_phase"] = "post_ambiguous"
-			entry := audit.WithRequestMetadata(audit.InProgress(route.RepoID, key, command, topLevelCommentClaimRecordID, topLevelCommentClaimRemoteType, "", fingerprint, "write_ambiguous_remote", s.now().UTC()), metadata)
-			_ = s.store.RecordAuditEvent(ctx, entry)
-			return WriteCommandResult{}, ErrWriteFailure{Code: "write_ambiguous_remote", RepoID: route.RepoID, IdempotencyKey: key, PayloadSource: failureSource(err), Cause: err}
 		}
 		if command == "update-issue" {
 			var claimFailure ErrWriteFailure
@@ -6352,13 +6333,6 @@ func (s *Service) executeWrite(ctx context.Context, command string, req WriteCom
 		return WriteCommandResult{}, ErrWriteFailure{Code: code, RepoID: route.RepoID, IdempotencyKey: key, PayloadSource: failureSource(err), Cause: writeFailureCause(code, err)}
 	}
 	if !confirmed.confirmed || confirmed.remoteID == "" {
-		if isTopLevelCommentCommand(command) {
-			metadata := cloneStringMap(topLevelCommentClaimMetadata)
-			metadata["write_phase"] = "confirmation_ambiguous"
-			entry := audit.WithRequestMetadata(audit.InProgress(route.RepoID, key, command, topLevelCommentClaimRecordID, topLevelCommentClaimRemoteType, confirmed.remoteID, fingerprint, "write_ambiguous_remote", s.now().UTC()), metadata)
-			_ = s.store.RecordAuditEvent(ctx, entry)
-			return WriteCommandResult{}, ErrWriteFailure{Code: "write_ambiguous_remote", RepoID: route.RepoID, RemoteID: confirmed.remoteID, IdempotencyKey: key}
-		}
 		if command == "update-issue" && len(issueUpdateClaimMetadata) > 0 {
 			metadata := cloneStringMap(issueUpdateClaimMetadata)
 			metadata["write_phase"] = "patch_unconfirmed"
@@ -6705,7 +6679,21 @@ func (s *Service) callWriteAdapter(ctx context.Context, command string, route Re
 		if err != nil {
 			return writeConfirmation{}, cache.RecordGraph{}, err
 		}
-		return s.commentWriteGraph(ctx, route.RepoID, req.Number, req.IssueID, result.Record, result, now)
+		receipt := topLevelCommentReceipt(result, result.Record.ID, result.Record.IssueNumber, req.Number)
+		receipt.parentRemoteID = firstNonEmptyString(result.ParentIssueID, result.Record.IssueID)
+		if result.ParentIssueID != "" && result.Record.IssueID != "" && result.ParentIssueID != result.Record.IssueID ||
+			!s.topLevelIssueParentAgrees(ctx, route.RepoID, req.IssueID, req.Number, receipt.parentRemoteID) {
+			return writeConfirmation{}, cache.RecordGraph{}, errors.New("issue comment POST response conflicts with the selected parent")
+		}
+		if !receipt.confirmed || req.Body != result.Record.Body {
+			return receipt, cache.RecordGraph{}, errors.New("issue comment POST response requires canonical reconciliation")
+		}
+		confirmed, graph, err := s.commentWriteGraph(ctx, route.RepoID, req.Number, req.IssueID, result.Record, result, now)
+		if err != nil {
+			return receipt, cache.RecordGraph{}, err
+		}
+		confirmed.parentRemoteID = receipt.parentRemoteID
+		return confirmed, graph, nil
 	case "update-comment":
 		commentID := strings.TrimSpace(firstNonEmptyString(req.CommentID, req.ID))
 		result, err := s.client.UpdateIssueComment(ctx, gitcode.UpdateIssueCommentRequest{Owner: route.Owner, Repo: route.Name, Number: req.Number, CommentID: commentID, Body: req.Body}, opts)
@@ -6785,7 +6773,15 @@ func (s *Service) callWriteAdapter(ctx context.Context, command string, route Re
 		if err != nil {
 			return writeConfirmation{}, cache.RecordGraph{}, err
 		}
-		return s.prCommentWriteGraph(ctx, route.RepoID, req.Number, result.Record, result, now)
+		receipt := topLevelCommentReceipt(result, result.Record.ID, result.Record.PRNumber, req.Number)
+		if !receipt.confirmed || req.Body != result.Record.Body || !topLevelPRComment(result.Record) {
+			return receipt, cache.RecordGraph{}, errors.New("pull request comment POST response requires canonical reconciliation")
+		}
+		confirmed, graph, err := s.prCommentWriteGraph(ctx, route.RepoID, req.Number, result.Record, result, now)
+		if err != nil {
+			return receipt, cache.RecordGraph{}, err
+		}
+		return confirmed, graph, nil
 	case "add-pr-review-comment":
 		result, err := s.client.CreatePRReviewComment(ctx, gitcode.CreatePRReviewCommentRequest{Owner: route.Owner, Repo: route.Name, Number: req.Number, Body: req.Body, Path: req.Path, Line: req.Line, StartLine: req.StartLine, EndLine: req.EndLine, Position: req.Position}, opts)
 		if err != nil {
@@ -7230,7 +7226,7 @@ func (s *Service) replayWriteGraph(ctx context.Context, command string, repoID s
 		}
 		_, graph := pushMirrorRecordGraph(repoID, mirror, now)
 		return graph, nil
-	case "add-comment", "update-comment":
+	case "update-comment":
 		number := req.Number
 		if number == 0 {
 			number, _ = strconv.Atoi(prior.RecordID)
@@ -7255,12 +7251,6 @@ func (s *Service) replayWriteGraph(ctx context.Context, command string, repoID s
 		}
 		result := gitcode.WriteResult[gitcode.PullRequest]{Record: pr, Confirmed: true, RemoteID: prior.RemoteID, RemoteNumber: number, RemoteRevision: firstNonEmptyString(prior.Message, prior.PayloadHash), ConfirmedAt: now}
 		_, graph, err := s.pullRequestWriteGraph(ctx, repoID, pr, result, now)
-		return graph, err
-	case "add-pr-comment":
-		number := req.Number
-		comment := gitcode.PRComment{ID: prior.RemoteID, Body: req.Body, PRNumber: number, CreatedAt: now, UpdatedAt: now}
-		result := gitcode.WriteResult[gitcode.PRComment]{Record: comment, Confirmed: true, RemoteID: prior.RemoteID, ParentIssueNumber: number, ParentIssueID: strconv.Itoa(number), RemoteRevision: firstNonEmptyString(prior.Message, prior.PayloadHash), ConfirmedAt: now}
-		_, graph, err := s.prCommentWriteGraph(ctx, repoID, number, comment, result, now)
 		return graph, err
 	case "add-pr-review-comment":
 		number := req.Number
@@ -8312,16 +8302,16 @@ func safeTopLevelCommentFailure(err error) bool {
 	if errors.As(err, &forbidden) {
 		return true
 	}
-	var conflict gitcode.ErrConflict
-	if errors.As(err, &conflict) {
-		return true
-	}
 	var validation gitcode.ErrAPIValidation
 	if errors.As(err, &validation) {
-		return true
+		switch validation.Status {
+		case 400, 405, 415, 422:
+			return true
+		}
 	}
-	var limited gitcode.ErrRateLimited
-	return errors.As(err, &limited)
+	// Timeout, throttling, and conflict responses do not establish that this
+	// idempotency key was never acted on by the provider.
+	return false
 }
 
 func safeMergePRMutationFailure(phase string, err error) bool {

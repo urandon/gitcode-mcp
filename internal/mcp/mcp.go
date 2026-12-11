@@ -319,6 +319,7 @@ type errorData struct {
 	WritePhase           string                        `json:"write_phase,omitempty"`
 	MutationAttempted    *bool                         `json:"mutation_attempted,omitempty"`
 	ProviderFailureClass string                        `json:"provider_failure_class,omitempty"`
+	CommentRecovery      *service.CommentRecovery      `json:"comment_recovery,omitempty"`
 }
 
 type toolDefinition struct {
@@ -2900,7 +2901,13 @@ func (s *Server) writeOperationalError(id *json.RawMessage, err error, ctx domai
 	if data.RepoID == "" {
 		data.RepoID = strings.TrimSpace(ctx.RepoID)
 	}
-	s.writeError(id, -32000, domainErrorTitle(data.Code), data)
+	title := domainErrorTitle(data.Code)
+	if writeErr.CommentRecovery != nil {
+		data.CommentRecovery, data.HTTPAttempted = writeErr.CommentRecovery, nil
+		data.Code, data.FailureClass, data.Message = writeErr.Code, writeErr.Code, writeErr.CommentRecovery.Evidence
+		title = data.Message + " " + writeErr.Reconciliation
+	}
+	s.writeError(id, -32000, title, data)
 }
 
 func classifyDomainError(err error, ctx domainErrorContext) *errorData {
