@@ -214,6 +214,22 @@ calls are still destination-guarded for older clients, but not UI capabilities.
 
 Search comparison is observation-only. It opens an already managed cache read-only and runs full-text and requested hybrid retrieval side by side. It reports requested/effective mode, typed fallback reason, RAG state, namespace and generation coverage, lexical/semantic/fusion scores, ranks, and bounded citations. A comparison never performs GitCode reads, sync, provider setup, model download, indexing, or repair. Hybrid retrieval sends only the query to the configured embedding provider; full-text retrieval is local.
 
+Search Lab uses the same cached-source query contract as CLI `search` and MCP
+`search_sources`, with a comparison limit of 1–20 per mode. It displays the
+empty repository cache, no cached matches, or an empty offset page separately
+from **remote coverage: unknown** and from RAG chunk coverage. Each column
+labels its own `page_scope` (cached matches or the hybrid candidate window).
+**Next results** follows a reported `next_offset` with `has_more`, even if
+only one mode has more results; it never uses the number of hits to guess
+continuation. A full terminal page, unavailable continuation evidence, or
+conflicting next offsets do not permit guessing a next page.
+
+Coverage and Collections retain their independent freshness and frontier
+evidence. Documentation and Local projects query distinct Git authorities.
+Bounded issue/PR detail and discussions, backlinks and typed incoming
+relationships remain CLI/MCP reads; Admin does not expose a parallel viewer
+or a recovery action for an exact record miss.
+
 Provider smoke asks only for model metadata and sends no cached source text. If the provider or model is unavailable, the UI returns a sanitized failure class and the fixed `gitcode-mcp rag setup --yes` CLI handoff. It never installs, starts, or downloads provider components.
 
 RAG repair is a separate explicit plan/confirm/apply action. Its ledger names the configured-provider data boundary and the maximum cached-text chunk count. Apply recomputes the current plan, rejects stale coverage or provider state, records a durable idempotent receipt, and enqueues one background RAG job limited to the confirmed slice. Deferred or failed chunks keep coverage partial and remain visible for a later bounded repair. Repair does not contact GitCode and cannot purge or rebuild every namespace.

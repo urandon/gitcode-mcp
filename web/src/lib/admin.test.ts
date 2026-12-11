@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { cliHandoff, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, statusTone } from './admin';
+import { cliHandoff, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, searchComparisonNext, searchPage, statusTone, type SearchRun } from './admin';
 
 describe('admin presentation helpers', () => {
+  it('uses reported continuation instead of filling or counting a page', () => {
+    const full: SearchRun = { requested_mode: 'full_text', effective_mode: 'full_text', rag_state: 'not_requested', coverage: { eligible_chunks: 0, embedded_chunks: 0, missing_chunks: 0, stale_chunks: 0, failed_chunks: 0, ratio: 0 }, repair: { state: 'not_needed' }, results: [], has_more: false, offset: 5, limit: 3, page_scope: 'cached_matches' };
+    const hybrid = { ...full, effective_mode: 'hybrid', has_more: true, next_offset: 11, page_scope: 'hybrid_candidate_window' };
+    const comparison = { schema_version: 'v1', cache_ref: 'cache-a', repo_id: 'owner/repo', query: 'example', full_text: full, hybrid, generated_at: '' };
+    expect(searchPage(full)).toEqual({ label: 'No further cached matches' });
+    expect(searchPage(hybrid)).toEqual({ label: 'More results in the hybrid candidate window', next: 11 });
+    expect(searchComparisonNext(comparison)).toBe(11);
+    expect(searchComparisonNext({ ...comparison, full_text: { ...full, has_more: true, next_offset: 8 } })).toBeUndefined();
+    expect(searchPage({ ...hybrid, next_offset: 5 }).label).toBe('Continuation unavailable');
+    expect(searchPage({ ...hybrid, offset: 9999, next_offset: 10001 }).next).toBe(10001);
+    expect(searchPage({ ...full, has_more: undefined }).label).toBe('Continuation unavailable');
+  });
+
   it('keeps bounded tail language explicitly partial', () => {
     expect(laneSummary('tail', { state: 'partial', status: 'backfilling', stop_reason: 'max_pages' })).toBe('Partial · stopped by Max Pages');
     expect(laneSummary('tail', { state: 'partial', status: 'bounded', stop_reason: 'max_list_pages' })).toBe('Partial · stopped by Max List Pages');
