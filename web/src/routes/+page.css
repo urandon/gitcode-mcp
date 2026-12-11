@@ -442,6 +442,7 @@ table small { display: block; max-width: 280px; margin-top: 4px; overflow: hidde
 .search-mode-column { min-width: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--surface); }
 .search-mode-column > header { min-height: 72px; padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; background: color-mix(in srgb, var(--sidebar) 72%, var(--surface)); }
 .search-mode-column h3 { margin: 4px 0 0; font-size: 15px; }
+.search-page-state { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: var(--type-caption); }
 .search-result-list { margin: 0; padding: 0; list-style: none; }
 .search-result-list > li { padding: 15px 16px; border-bottom: 1px solid var(--line-soft); }
 .search-result-list > li:last-child { border-bottom: 0; }

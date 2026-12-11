@@ -1384,8 +1384,9 @@ test('Search Lab selects open issues by exact metadata and pages the filtered co
     const body = route.request().postDataJSON(); requests.push(body);
     const filters = { status: body.status, labels: body.labels, labels_match: body.labels_match, title_contains: body.title_contains, scope: 'cached_sources', label_evidence: 'positive_membership_only_unknown_excluded' };
     const result = { id: `ISSUE-${body.offset + 1}`, path: 'issues/example.md', title: 'Bootstrap issue', kind: 'issue', status: 'open', provenance: 'live', snippet: 'Metadata match', rank: body.offset + 1, match: { exact_match: false, fusion_score: 0 }, citations: [] };
-    const run = { requested_mode: 'full_text', effective_mode: 'full_text', rag_state: 'not_requested', results: body.offset ? [] : [result], coverage: {}, repair: { state: 'not_needed' }, filters, limit: body.limit, offset: body.offset };
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ api_version: '1', result: { schema_version: 'gitcode-mcp.admin-search-comparison.v1', repo_id: body.repo_id, cache_ref: body.cache_ref, query: '', full_text: run, hybrid: run } }) });
+    const read = { state: 'matches', scope: 'selected_repository_cache', remote_coverage: 'unknown' };
+    const run = { requested_mode: 'full_text', effective_mode: 'full_text', rag_state: 'not_requested', results: [result], coverage: {}, repair: { state: 'not_needed' }, filters, limit: body.limit, offset: body.offset, has_more: !body.offset, next_offset: body.offset ? undefined : 1, page_scope: 'cached_matches', cache_read: read };
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ api_version: '1', result: { schema_version: 'gitcode-mcp.admin-search-comparison.v1', repo_id: body.repo_id, cache_ref: body.cache_ref, query: '', full_text: run, hybrid: { ...run, requested_mode: 'hybrid' } } }) });
   });
   await page.goto('/?view=Caches&cache=cache-111111112222&repo=example%2Frepo&tab=search');
   await page.getByLabel('Issue status').selectOption('open');
@@ -1394,13 +1395,86 @@ test('Search Lab selects open issues by exact metadata and pages the filtered co
   await page.getByLabel('Limit', { exact: true }).fill('1');
   await page.getByRole('button', { name: 'Compare modes' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Applied metadata:' })).toContainText('positive_membership_only_unknown_excluded');
+  await expect(page.getByRole('article', { name: 'Full text results' })).toContainText('More cached matches');
   expect(requests[0]).toMatchObject({ query: '', status: 'open', labels: ['bug', 'area, 中文'], labels_match: 'all', title_contains: 'Bootstrap', limit: 1, offset: 0 });
   await page.getByRole('button', { name: 'Next results', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Applied metadata:' })).toContainText('Offset 1');
   expect(requests[1]).toMatchObject({ labels: ['bug', 'area, 中文'], offset: 1 });
+  await expect(page.getByRole('article', { name: 'Full text results' })).toContainText('No further cached matches');
+  await expect(page.getByRole('article', { name: 'Hybrid requested results' })).toContainText('Bootstrap issue');
+  // The other column is full, but its explicit terminal flag forbids a next request.
   await expect(page.getByRole('button', { name: 'Next results', exact: true })).toBeDisabled();
   await page.getByLabel('Title contains (case-sensitive)').fill('Other');
   await expect(page.getByRole('status').filter({ hasText: 'Applied metadata:' })).toHaveCount(0);
+});
+
+test('Search Lab distinguishes an exhausted lexical page from the hybrid candidate window', async ({ page }) => {
+  await mockAdmin(page);
+  const offsets: number[] = [];
+  await page.route('**/api/admin/v1/search/compare', async (route) => {
+    const { offset } = route.request().postDataJSON(); offsets.push(offset);
+    const read = { state: 'matches', scope: 'selected_repository_cache', remote_coverage: 'unknown' };
+    const hit = { id: 'ISSUE-3', path: 'issues/3.md', title: 'Cached fixture', kind: 'issue', provenance: 'fixture', snippet: 'Matched text', rank: offset + 1, citations: [], match: { fusion_score: 1 } };
+    const run = { requested_mode: 'full_text', effective_mode: 'full_text', rag_state: 'not_requested', results: [hit], coverage: {}, repair: { state: 'not_needed' }, limit: 1, offset, has_more: false, page_scope: 'cached_matches', cache_read: read };
+    const full = offset ? { ...run, results: [], cache_read: { ...read, state: 'page_exhausted' } } : run;
+    const hybrid = { ...run, requested_mode: 'hybrid', effective_mode: 'hybrid', rag_state: 'partial', page_scope: 'hybrid_candidate_window', has_more: !offset, next_offset: offset ? undefined : 1, coverage: { embedded_chunks: 2, eligible_chunks: 3, missing_chunks: 1, stale_chunks: 0 } };
+    await route.fulfill({ json: { api_version: '1', result: { full_text: full, hybrid } } });
+  });
+  await page.goto('/?view=Caches&cache=cache-111111112222&repo=example%2Frepo&tab=search&q=needle&limit=1');
+  await page.getByRole('button', { name: 'Compare modes' }).click();
+  const full = page.getByRole('article', { name: 'Full text results' });
+  const hybrid = page.getByRole('article', { name: 'Hybrid requested results' });
+  await expect(full).toContainText('No further cached matches');
+  await expect(hybrid).toContainText('More results in the hybrid candidate window');
+  await expect(hybrid).toContainText('RAG partial');
+  await expect(page.getByText('RAG chunk coverage')).toBeVisible();
+  await expect(page.getByText('Remote coverage: unknown.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Next results' }).click();
+  await expect(full).toContainText('No results at this offset');
+  await expect(hybrid).toContainText('End of the hybrid candidate window');
+  await expect(page.getByRole('button', { name: 'Next results' })).toBeDisabled();
+  expect(offsets).toEqual([0, 1]);
+});
+
+test('Search Lab distinguishes empty local cache, no match, and unknown continuation', async ({ page }) => {
+  await mockAdmin(page);
+  let state: string | undefined = 'cache_empty';
+  await page.route('**/api/admin/v1/search/compare', async (route) => {
+    const run = {
+      requested_mode: 'full_text', effective_mode: 'full_text', rag_state: 'not_requested', results: [],
+      coverage: {}, repair: { state: 'not_needed' }, limit: 8, offset: 0,
+      ...(state ? { has_more: false, page_scope: 'cached_matches', cache_read: { state, scope: 'selected_repository_cache', remote_coverage: 'unknown' } } : {})
+    };
+    await route.fulfill({ json: { api_version: '1', result: { full_text: run, hybrid: run } } });
+  });
+  await page.goto('/?view=Caches&cache=cache-111111112222&repo=example%2Frepo&tab=search&q=needle');
+  const full = page.getByRole('article', { name: 'Full text results' });
+  const compare = page.getByRole('button', { name: 'Compare modes' });
+  await compare.click();
+  await expect(full).toContainText('Repository cache is empty');
+  await expect(page.getByText('Remote coverage: unknown.', { exact: true })).toBeVisible();
+  state = 'no_cached_matches';
+  await compare.click();
+  await expect(full).toContainText('No cached matches');
+  state = undefined;
+  await compare.click();
+  await expect(full).toContainText('The daemon did not report a cache read outcome.');
+  await expect(full).toContainText('Continuation unavailable');
+  await expect(page.getByRole('button', { name: 'Next results' })).toBeDisabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('Search Lab explains an unavailable capability without submitting a query', async ({ page }) => {
+  const view = structuredClone(snapshot);
+  view.capabilities = view.capabilities.map((cap) => cap.id === 'admin_search_compare' ? { ...cap, ui_enabled: false } : cap);
+  await mockAdmin(page, view);
+  const requests: string[] = [];
+  page.on('request', (request) => { if (request.url().includes('/search/compare')) requests.push(request.url()); });
+  await page.goto('/?view=Caches&cache=cache-111111112222&repo=example%2Frepo&tab=search&q=needle');
+  await expect(page.getByRole('status').filter({ hasText: 'Search comparison is not available' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Compare modes' })).toBeDisabled();
+  await page.getByLabel('Experiment query').press('Enter');
+  expect(requests).toEqual([]);
 });
 
 for (const transition of ['target', 'navigation', 'filters', 'page'] as const) for (const lateFailure of [false, true]) {

@@ -428,6 +428,10 @@ export type SearchRun = {
 	filters?: { status?: string; labels?: string[]; labels_match: string; title_contains?: string; scope: string; label_evidence: string };
 	limit?: number;
 	offset?: number;
+  has_more?: boolean;
+  next_offset?: number;
+  page_scope?: string;
+  cache_read?: { state: string; scope: string; remote_coverage: string };
   requested_mode: string;
   effective_mode: string;
   rag_state: string;
@@ -458,6 +462,40 @@ export type SearchComparison = {
   hybrid: SearchRun;
   generated_at: string;
 };
+
+export const maxSearchOffset = 10000;
+
+export function searchPage(run: SearchRun): { label: string; next?: number } {
+  const scope = run.page_scope === 'cached_matches' ? { more: 'More cached matches', end: 'No further cached matches' }
+    : run.page_scope === 'hybrid_candidate_window' ? { more: 'More results in the hybrid candidate window', end: 'End of the hybrid candidate window' } : undefined;
+  if (!scope) return { label: 'Continuation unavailable' };
+  if (run.has_more === false && run.next_offset === undefined) return { label: scope.end };
+  const { offset, next_offset: next } = run;
+  if (run.has_more !== true || offset === undefined || !Number.isSafeInteger(offset) || offset < 0 ||
+      next === undefined || !Number.isSafeInteger(next) || next <= offset) return { label: 'Continuation unavailable' };
+  if (next > maxSearchOffset) return { label: 'Comparison offset limit reached' };
+  return { label: scope.more, next };
+}
+
+export function searchComparisonNext(comparison: SearchComparison): number | undefined {
+  const full = searchPage(comparison.full_text).next;
+  const hybrid = searchPage(comparison.hybrid).next;
+  return full !== undefined && hybrid !== undefined && full !== hybrid ? undefined : full ?? hybrid;
+}
+
+export function searchEmptyMessage(run: SearchRun): { title: string; detail: string } {
+  const state = run.cache_read?.scope === 'selected_repository_cache' ? run.cache_read.state : undefined;
+  switch (state) {
+    case 'cache_empty':
+      return { title: 'Repository cache is empty', detail: 'No source records are cached for this repository.' };
+    case 'no_cached_matches':
+      return { title: 'No cached matches', detail: 'No results matched in this local search scope.' };
+    case 'page_exhausted':
+      return { title: 'No results at this offset', detail: 'This page is empty in the selected search scope.' };
+    default:
+      return { title: 'No results on this page', detail: 'The daemon did not report a cache read outcome.' };
+  }
+}
 
 export type RepositoryDocsSearchResult = {
   repo_id: string;

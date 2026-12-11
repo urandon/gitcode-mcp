@@ -4,6 +4,7 @@
   import { Activity, AlertTriangle, ArrowLeft, Blocks, CheckCircle2, ChevronRight, CircleGauge, Clipboard, Clock3, Database, FileCheck2, FileText, FolderCog, Gauge, GitFork, HeartPulse, History, Layers3, Monitor, Moon, Power, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal, Sun, Wrench, XCircle, Zap } from '@lucide/svelte';
   import { applyTheme, normalizeTheme, themeStorageKey, type Theme } from '$lib/theme';
   import { adminApiVersion, cliHandoff, emptySnapshot, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, type AdminView, type BindingIntent, type BindingPlan, type CacheObservation, type ControlFailure, type ControlReceipt, type Diagnostic, type Job, type JobAction, type JobActionReceipt, type Maintenance, type MaintenanceConflictResolutionPlan, type MaintenanceIntent, type MaintenancePlan, type ObservationSnapshot, type ProviderSmoke, type RAGRepairPlan, type Repository, type RepositoryDocsPlan, type RepositoryDocsSearchResult, type RepositoryTab, type SearchComparison } from '$lib/admin';
+  import { maxSearchOffset, searchComparisonNext, searchEmptyMessage, searchPage } from '$lib/admin';
   import CoverageLaneCard from '$lib/CoverageLaneCard.svelte';
   import StatusChip from '$lib/StatusChip.svelte';
   import ServiceView from '$lib/ServiceView.svelte';
@@ -115,7 +116,7 @@
   let searchOffset = 0;
   let observedSearchIntent = '';
   let searchGeneration = 0;
-  $: searchIntentKey = JSON.stringify([active, selectedCacheRef, selectedRepoID, repoTab, searchOffset, searchQuery, searchKind, searchProvenance, searchStatus, searchLabels, searchLabelsMatch, searchTitle, searchLimit]);
+  $: searchIntentKey = JSON.stringify([active, selectedCacheRef, selectedRepoID, repoTab, searchCompareEnabled, searchOffset, searchQuery, searchKind, searchProvenance, searchStatus, searchLabels, searchLabelsMatch, searchTitle, searchLimit]);
   $: invalidateSearchIntent(searchIntentKey);
   let searchKind = '';
   let searchProvenance = '';
@@ -123,6 +124,7 @@
   let searchRunning = false;
   let searchError = '';
   let searchComparison: SearchComparison | undefined;
+  $: searchNext = searchComparison ? searchComparisonNext(searchComparison) : undefined;
   let providerSmoke: ProviderSmoke | undefined;
   let repairProfile = '';
   let repairMaxChunks = 128;
@@ -299,7 +301,7 @@
     if (repositoryTabs.some((item) => item.value === requestedTab)) repoTab = requestedTab as RepositoryTab;
     searchQuery = (params.get('q') || '').slice(0, 512); searchKind = params.get('kind') || ''; searchProvenance = params.get('provenance') || '';
 	searchStatus = params.get('status') || ''; searchLabels = params.getAll('label').join('\n'); searchLabelsMatch = params.get('labels_match') || 'all'; searchTitle = (params.get('title_contains') || '').slice(0, 512);
-	const offset = Number(params.get('offset')); searchOffset = Number.isSafeInteger(offset) && offset >= 0 && offset <= 10000 ? offset : 0;
+	const offset = Number(params.get('offset')); searchOffset = Number.isSafeInteger(offset) && offset >= 0 && offset <= maxSearchOffset ? offset : 0;
     const requestedLimit = Number(params.get('limit')); if (Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit <= 20) searchLimit = requestedLimit;
     const requestedFilter = params.get('diagnostics');
     if (requestedFilter === 'current' || requestedFilter === 'recovered' || requestedFilter === 'all') diagnosticsFilter = requestedFilter;
@@ -688,7 +690,7 @@
     searchOffset = offset;
     // Settle page/intent invalidation before admitting this request generation.
     await tick();
-    if (active !== 'Caches' || repoTab !== 'search' || !selectedCache || !selectedRepo) return;
+    if (active !== 'Caches' || repoTab !== 'search' || !csrfToken || !searchCompareEnabled || !selectedCache || !selectedRepo) return;
     const generation = ++searchGeneration, intent = searchIntentKey;
     const current = () => generation === searchGeneration && intent === searchIntentKey;
     searchRunning = true; searchError = ''; searchComparison = undefined; providerSmoke = undefined; repairPlan = undefined; repairReceipt = undefined;
@@ -727,7 +729,7 @@
   async function copyExperimentSummary(): Promise<void> {
     if (!searchComparison) return;
     const hybrid = searchComparison.hybrid;
-    const lines = [`Search experiment: ${searchComparison.repo_id}`, `Query: ${searchComparison.query}`, `Requested/effective: ${hybrid.requested_mode}/${hybrid.effective_mode}`, `RAG: ${hybrid.rag_state}${hybrid.fallback_reason ? ` (${hybrid.fallback_reason})` : ''}`, `Coverage: ${hybrid.coverage.embedded_chunks}/${hybrid.coverage.eligible_chunks}; missing ${hybrid.coverage.missing_chunks}; stale ${hybrid.coverage.stale_chunks}`, ...hybrid.results.slice(0, 5).map((item) => `#${item.rank} ${item.id} fusion=${item.match.fusion_score.toFixed(6)} ${item.path}${item.line_start ? `:${item.line_start}` : ''}`)];
+    const lines = [`Search experiment: ${searchComparison.repo_id}`, `Query: ${searchComparison.query}`, 'Remote coverage: unknown', `Full text: ${searchPage(searchComparison.full_text).label}`, `Hybrid requested: ${searchPage(hybrid).label}`, `Requested/effective: ${hybrid.requested_mode}/${hybrid.effective_mode}`, `RAG: ${hybrid.rag_state}${hybrid.fallback_reason ? ` (${hybrid.fallback_reason})` : ''}`, `RAG chunk coverage: ${hybrid.coverage.embedded_chunks}/${hybrid.coverage.eligible_chunks}; missing ${hybrid.coverage.missing_chunks}; stale ${hybrid.coverage.stale_chunks}`, ...hybrid.results.slice(0, 5).map((item) => `#${item.rank} ${item.id} fusion=${item.match.fusion_score.toFixed(6)} ${item.path}${item.line_start ? `:${item.line_start}` : ''}`)];
     try { await navigator.clipboard.writeText(lines.join('\n')); experimentCopied = true; window.setTimeout(() => (experimentCopied = false), 1800); } catch { experimentCopied = false; }
   }
 
@@ -966,23 +968,31 @@
                 </form>
                 <p class="privacy search-boundary"><ShieldCheck size={15} />Only the query is sent to the configured embedding provider for hybrid mode; cached source text and GitCode are not contacted by search.</p>
 				<p>Metadata-only queries do not call embeddings. Results cover cached sources only; unknown legacy labels cannot prove membership, and an empty page does not prove remote absence.</p>
+                {#if !searchCompareEnabled}<p role="status">Search comparison is not available in this daemon's current capabilities.</p>{/if}
                 {#if searchError}<div class="action-result error" role="alert"><AlertTriangle size={17} /><div><strong>Search Lab action failed</strong><span>{searchError}</span></div></div>{/if}
 
                 {#if searchComparison}
 				  <p role="status">Applied metadata: {JSON.stringify(searchComparison.full_text.filters || {})} · Offset {searchComparison.full_text.offset ?? 0}</p>
-				  <div class="action-row"><button disabled={searchRunning || !(searchComparison.full_text.offset ?? 0)} onclick={() => void runSearchComparison(Math.max(0, (searchComparison?.full_text.offset ?? 0) - (searchComparison?.full_text.limit ?? searchLimit)))}>Previous results</button><button disabled={searchRunning || (searchComparison.full_text.results.length < (searchComparison.full_text.limit ?? searchLimit) && searchComparison.hybrid.results.length < (searchComparison.hybrid.limit ?? searchLimit))} onclick={() => void runSearchComparison((searchComparison?.full_text.offset ?? 0) + (searchComparison?.full_text.limit ?? searchLimit))}>Next results</button></div>
+                  <p><strong>Remote coverage: unknown.</strong> Page boundaries describe cached candidates, not a live inventory.</p>
+				  <div class="action-row"><button disabled={!csrfToken || !searchCompareEnabled || searchRunning || !(searchComparison.full_text.offset ?? 0)} onclick={() => void runSearchComparison(Math.max(0, (searchComparison?.full_text.offset ?? 0) - (searchComparison?.full_text.limit ?? searchLimit)))}>Previous results</button><button disabled={!csrfToken || !searchCompareEnabled || searchRunning || searchNext === undefined} onclick={() => { if (searchNext !== undefined) void runSearchComparison(searchNext); }}>Next results</button></div>
+                  {#if searchNext === undefined && searchPage(searchComparison.full_text).next !== undefined && searchPage(searchComparison.hybrid).next !== undefined}
+                    <p role="status">The columns report different next offsets. Start a new comparison rather than guessing a shared page.</p>
+                  {/if}
                   <div class="experiment-summary">
                     <div><span>Requested → effective</span><strong>{humanize(searchComparison.hybrid.requested_mode)} → {humanize(searchComparison.hybrid.effective_mode)}</strong></div>
                     <div><span>RAG state</span><strong>{humanize(searchComparison.hybrid.rag_state)}</strong><small>{searchComparison.hybrid.fallback_reason ? humanize(searchComparison.hybrid.fallback_reason) : 'No fallback'}</small></div>
-                    <div><span>Coverage</span><strong>{searchComparison.hybrid.coverage.embedded_chunks}/{searchComparison.hybrid.coverage.eligible_chunks}</strong><small>{searchComparison.hybrid.coverage.missing_chunks} missing · {searchComparison.hybrid.coverage.stale_chunks} stale · {searchComparison.hybrid.coverage.failed_chunks || 0} failed</small></div>
+                    <div><span>RAG chunk coverage</span><strong>{searchComparison.hybrid.coverage.embedded_chunks}/{searchComparison.hybrid.coverage.eligible_chunks}</strong><small>{searchComparison.hybrid.coverage.missing_chunks} missing · {searchComparison.hybrid.coverage.stale_chunks} stale · {searchComparison.hybrid.coverage.failed_chunks || 0} failed</small></div>
                     <div><span>Generation</span><strong>{searchComparison.hybrid.coverage.covered_generation ?? '—'} / {searchComparison.hybrid.coverage.content_generation ?? '—'}</strong><small>{searchComparison.hybrid.coverage.namespace_id || 'No namespace'}</small></div>
                     <button onclick={() => void copyExperimentSummary()}><Clipboard size={15} />{experimentCopied ? 'Copied report' : 'Copy report'}</button>
                   </div>
                   <div class="search-compare-grid">
                     {#each [{ label: 'Full text', run: searchComparison.full_text }, { label: 'Hybrid requested', run: searchComparison.hybrid }] as column}
-                      <article class="search-mode-column">
-                        <header><div><p class="section-kicker">{column.label.toUpperCase()}</p><h3>{humanize(column.run.effective_mode)}</h3></div><StatusChip value={column.run.fallback_reason ? 'partial' : 'ready'} label={column.run.fallback_reason ? humanize(column.run.fallback_reason) : `${column.run.results.length} results`} /></header>
-                        {#if column.run.results.length === 0}<div class="empty-inline"><Search size={18} /><div><strong>No cached match</strong><span>This is a valid empty result, not an operational failure.</span></div></div>{:else}
+                      {@const pageState = searchPage(column.run)}
+                      {@const emptyMessage = searchEmptyMessage(column.run)}
+                      <article class="search-mode-column" aria-label={`${column.label} results`}>
+                        <header><div><p class="section-kicker">{column.label.toUpperCase()}</p><h3>{humanize(column.run.effective_mode)}</h3></div><StatusChip value={column.run.fallback_reason || column.run.rag_state === 'partial' ? 'partial' : 'ready'} label={column.run.fallback_reason ? humanize(column.run.fallback_reason) : `${column.run.results.length} results${column.run.rag_state === 'partial' ? ' · RAG partial' : ''}`} /></header>
+                        <p class="search-page-state">{pageState.label}</p>
+                        {#if column.run.results.length === 0}<div class="empty-inline"><Search size={18} /><div><strong>{emptyMessage.title}</strong><span>{emptyMessage.detail}</span></div></div>{:else}
                           <ol class="search-result-list">{#each column.run.results as result}<li><div class="search-result-heading"><span class="result-rank">#{result.rank}</span><div><strong>{result.title || result.id}</strong><small>{result.id} · {humanize(result.kind)} · {humanize(result.provenance)}</small></div></div><p>{result.snippet}</p><dl class="score-row"><div><dt>Lexical</dt><dd>{(result.match.lexical_score || 0).toFixed(4)}{result.match.lexical_rank ? ` · #${result.match.lexical_rank}` : ''}</dd></div><div><dt>Semantic</dt><dd>{(result.match.semantic_score || 0).toFixed(4)}{result.match.semantic_rank ? ` · #${result.match.semantic_rank}` : ''}</dd></div><div><dt>Fusion</dt><dd>{result.match.fusion_score.toFixed(6)}</dd></div></dl><div class="result-location"><code>{result.path}{result.line_start ? `:${result.line_start}` : ''}</code>{#if result.match.exact_match}<span>Exact identity</span>{/if}</div>{#if result.citations.length}<details><summary>{result.citations.length} semantic citation{result.citations.length === 1 ? '' : 's'}</summary><ul>{#each result.citations as citation}<li><code>{citation.chunk_id.slice(0, 12)} · L{citation.line_start || '?'}–{citation.line_end || '?'}</code><p>{citation.snippet}</p></li>{/each}</ul></details>{/if}</li>{/each}</ol>
                         {/if}
                       </article>

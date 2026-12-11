@@ -14,6 +14,7 @@ import (
 	"gitcode-mcp/internal/cache"
 	"gitcode-mcp/internal/config"
 	"gitcode-mcp/internal/repositorydocs"
+	"gitcode-mcp/internal/service"
 )
 
 func TestAdminRepositoryDocsSearchUsesPrivateRegistrationAuthority(t *testing.T) {
@@ -592,6 +593,9 @@ func TestAdminMetadataOnlyComparisonUsesSharedFilters(t *testing.T) {
 	if err := store.UpsertSource(ctx, source); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.AddRepository(ctx, cache.RepositoryBinding{RepoID: "owner/empty", Owner: "owner", Name: "empty"}); err != nil {
+		t.Fatal(err)
+	}
 	store.Close()
 	manager := newTestManager(t, "darwin")
 	manager.AdminCachePath = path
@@ -608,16 +612,36 @@ func TestAdminMetadataOnlyComparisonUsesSharedFilters(t *testing.T) {
 	if len(result.FullText.Results) != 1 || len(result.Hybrid.Results) != 1 || result.Hybrid.RAGState != "not_requested" || result.FullText.Filters.Status != "open" || len(jobs.List()) != 0 {
 		t.Fatalf("metadata comparison: %#v", result)
 	}
+	for _, run := range []service.SearchSourcesResult{result.FullText, result.Hybrid} {
+		if run.HasMore || run.NextOffset != nil || run.PageScope != "cached_matches" || run.CacheRead == nil || run.CacheRead.State != service.CacheReadMatches || run.CacheRead.RemoteCoverage != "unknown" {
+			t.Fatalf("a full terminal page must carry cached-only continuation evidence: %+v", run)
+		}
+	}
 	req.Offset = 1
 	got, err = controls.CompareSearch(ctx, req)
 	if err != nil || len(got.(AdminSearchComparison).FullText.Results) != 0 {
 		t.Fatalf("pagination: %v %#v", err, got)
 	}
+	if state := got.(AdminSearchComparison).FullText.CacheRead; state == nil || state.State != service.CacheReadPageExhausted {
+		t.Fatalf("exhausted page: %#v", state)
+	}
+	req.Offset = 0
 	req.Labels = []string{"missing"}
 	req.Query = "semantic"
 	got, err = controls.CompareSearch(ctx, req)
 	if err != nil || len(got.(AdminSearchComparison).Hybrid.Results) != 0 || got.(AdminSearchComparison).Hybrid.RAGState != "not_requested" {
 		t.Fatalf("unknown metadata: %v %#v", err, got)
+	}
+	if state := got.(AdminSearchComparison).Hybrid.CacheRead; state == nil || state.State != service.CacheReadNoMatches {
+		t.Fatalf("metadata miss: %#v", state)
+	}
+	req.RepoID = "owner/empty"
+	got, err = controls.CompareSearch(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := got.(AdminSearchComparison).FullText.CacheRead; state == nil || state.State != service.CacheReadEmpty || state.RemoteCoverage != "unknown" {
+		t.Fatalf("empty repository in a shared cache: %#v", state)
 	}
 }
 
