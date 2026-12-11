@@ -4815,7 +4815,7 @@ func writeCommandErrorWithSyncFailure(stderr io.Writer, format string, plan star
 	if failureClass != "" {
 		fmt.Fprintf(stderr, "failure_class: %s\n", failureClass)
 	}
-	if diagnostic.Code != "" {
+	if diagnostic.Code != "" && !commentRecovery {
 		fmt.Fprintf(stderr, "http_attempted: %t\n", diagnostic.HTTPAttempted)
 		if readiness := diagnostic.Context["cache_readiness"]; readiness != "" {
 			fmt.Fprintf(stderr, "cache_readiness: %s\n", readiness)

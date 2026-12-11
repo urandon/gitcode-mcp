@@ -6681,7 +6681,11 @@ func (s *Service) callWriteAdapter(ctx context.Context, command string, route Re
 		}
 		receipt := topLevelCommentReceipt(result, result.Record.ID, result.Record.IssueNumber, req.Number)
 		receipt.parentRemoteID = firstNonEmptyString(result.ParentIssueID, result.Record.IssueID)
-		if !receipt.confirmed || req.Body != result.Record.Body || result.ParentIssueID != "" && result.Record.IssueID != "" && result.ParentIssueID != result.Record.IssueID {
+		if result.ParentIssueID != "" && result.Record.IssueID != "" && result.ParentIssueID != result.Record.IssueID ||
+			!s.topLevelIssueParentAgrees(ctx, route.RepoID, req.IssueID, req.Number, receipt.parentRemoteID) {
+			return writeConfirmation{}, cache.RecordGraph{}, errors.New("issue comment POST response conflicts with the selected parent")
+		}
+		if !receipt.confirmed || req.Body != result.Record.Body {
 			return receipt, cache.RecordGraph{}, errors.New("issue comment POST response requires canonical reconciliation")
 		}
 		confirmed, graph, err := s.commentWriteGraph(ctx, route.RepoID, req.Number, req.IssueID, result.Record, result, now)

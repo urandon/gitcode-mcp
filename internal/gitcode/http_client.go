@@ -833,7 +833,9 @@ func (c *HTTPClient) CreatePRComment(ctx context.Context, req CreatePRCommentReq
 		if strings.TrimSpace(comment.ID) == "" {
 			return WriteResult[PRComment]{}, &ErrSchemaDecode{Field: "pr_comment.id", Expected: "note_id or id", Received: "missing"}
 		}
-		comment.PRNumber = req.Number
+		if comment.PRNumber == 0 {
+			comment.PRNumber = req.Number
+		}
 		if comment.DiscussionID == "" {
 			comment.DiscussionID = strconv.Itoa(req.Number)
 		}

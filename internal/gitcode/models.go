@@ -1,6 +1,7 @@
 package gitcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -332,6 +333,12 @@ func isLabelObjectArray(raw json.RawMessage) bool {
 
 func decodeID(value any) (string, error) {
 	switch v := value.(type) {
+	case json.Number:
+		id, err := strconv.ParseUint(v.String(), 10, 64)
+		if err != nil || id == 0 {
+			return "", &ErrSchemaDecode{Field: "id", Message: "id must be an exact positive integer"}
+		}
+		return strconv.FormatUint(id, 10), nil
 	case string:
 		if v == "" || v == "0" {
 			return "", &ErrSchemaDecode{Field: "id", Message: "id must not be empty or zero"}
@@ -351,6 +358,12 @@ func decodeID(value any) (string, error) {
 
 func decodeNumber(value any) (int, error) {
 	switch v := value.(type) {
+	case json.Number:
+		n, err := strconv.Atoi(v.String())
+		if err != nil {
+			return 0, &ErrSchemaDecode{Field: "number", Message: "number must be an exact integer"}
+		}
+		return n, nil
 	case float64:
 		return int(v), nil
 	case string:
@@ -388,15 +401,16 @@ type Comment struct {
 
 func (c *Comment) UnmarshalJSON(data []byte) error {
 	type rawComment struct {
-		ID        any             `json:"id"`
-		NoteID    any             `json:"note_id"`
-		IssueID   any             `json:"issue_id"`
-		Body      string          `json:"body"`
-		Author    string          `json:"author"`
-		User      json.RawMessage `json:"user"`
-		CreatedAt string          `json:"created_at"`
-		UpdatedAt string          `json:"updated_at"`
-		Target    struct {
+		ID          any             `json:"id"`
+		NoteID      any             `json:"note_id"`
+		IssueID     any             `json:"issue_id"`
+		IssueNumber any             `json:"issue_number"`
+		Body        string          `json:"body"`
+		Author      string          `json:"author"`
+		User        json.RawMessage `json:"user"`
+		CreatedAt   string          `json:"created_at"`
+		UpdatedAt   string          `json:"updated_at"`
+		Target      struct {
 			Issue struct {
 				ID     any `json:"id"`
 				Number any `json:"number"`
@@ -404,7 +418,7 @@ func (c *Comment) UnmarshalJSON(data []byte) error {
 		} `json:"target"`
 	}
 	var raw rawComment
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := decodeCommentIdentity(data, &raw); err != nil {
 		return err
 	}
 	id, err := decodeOptionalID(firstNonNil(raw.NoteID, raw.ID))
@@ -415,7 +429,13 @@ func (c *Comment) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	issueNumber, err := decodeOptionalInt(raw.Target.Issue.Number)
+	if raw.IssueID != nil && raw.Target.Issue.ID != nil {
+		nested, err := decodeOptionalID(raw.Target.Issue.ID)
+		if err != nil || nested != issueID {
+			return &ErrSchemaDecode{Field: "comment.issue_id", Message: "conflicting issue identities"}
+		}
+	}
+	issueNumber, err := decodeCommentParentNumber(raw.IssueNumber, raw.Target.Issue.Number)
 	if err != nil {
 		return err
 	}
@@ -429,6 +449,26 @@ func (c *Comment) UnmarshalJSON(data []byte) error {
 	}
 	*c = Comment{ID: id, IssueID: issueID, IssueNumber: issueNumber, Body: raw.Body, Author: firstNonEmpty(raw.Author, decodeCommentUser(raw.User)), CreatedAt: created, UpdatedAt: updated}
 	return nil
+}
+
+func decodeCommentIdentity(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber() // POST/readback identity must not round through float64.
+	return decoder.Decode(target)
+}
+
+func decodeCommentParentNumber(values ...any) (int, error) {
+	number := 0
+	for _, value := range values {
+		next, err := decodeOptionalInt(value)
+		if err != nil || next < 0 || number > 0 && next > 0 && number != next {
+			return 0, &ErrSchemaDecode{Field: "comment.parent_number", Message: "invalid or conflicting comment parent number"}
+		}
+		if next > 0 {
+			number = next
+		}
+	}
+	return number, nil
 }
 
 func firstNonNil(values ...any) any {
@@ -612,34 +652,36 @@ type PRCommentPosition struct {
 
 func (c *PRComment) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		ID               any             `json:"id"`
-		NoteID           any             `json:"note_id"`
-		Body             string          `json:"body"`
-		Author           string          `json:"author"`
-		User             json.RawMessage `json:"user"`
-		DiscussionID     any             `json:"discussion_id"`
-		Type             string          `json:"type"`
-		Kind             string          `json:"kind"`
-		NoteableType     string          `json:"noteable_type"`
-		Path             string          `json:"path"`
-		FilePath         string          `json:"file_path"`
-		NewPath          string          `json:"new_path"`
-		Line             any             `json:"line"`
-		NewLine          any             `json:"new_line"`
-		StartLine        any             `json:"start_line"`
-		EndLine          any             `json:"end_line"`
-		Position         json.RawMessage `json:"position"`
-		OriginalPosition any             `json:"original_position"`
-		Resolved         *bool           `json:"resolved"`
-		Resolvable       *bool           `json:"resolvable"`
-		ParentID         any             `json:"parent_id"`
-		InReplyToID      any             `json:"in_reply_to_id"`
-		ReplyID          any             `json:"reply_id"`
-		Replies          []PRComment     `json:"reply"`
-		CreatedAt        string          `json:"created_at"`
-		UpdatedAt        string          `json:"updated_at"`
+		ID                any             `json:"id"`
+		NoteID            any             `json:"note_id"`
+		PRNumber          any             `json:"pr_number"`
+		PullRequestNumber any             `json:"pull_request_number"`
+		Body              string          `json:"body"`
+		Author            string          `json:"author"`
+		User              json.RawMessage `json:"user"`
+		DiscussionID      any             `json:"discussion_id"`
+		Type              string          `json:"type"`
+		Kind              string          `json:"kind"`
+		NoteableType      string          `json:"noteable_type"`
+		Path              string          `json:"path"`
+		FilePath          string          `json:"file_path"`
+		NewPath           string          `json:"new_path"`
+		Line              any             `json:"line"`
+		NewLine           any             `json:"new_line"`
+		StartLine         any             `json:"start_line"`
+		EndLine           any             `json:"end_line"`
+		Position          json.RawMessage `json:"position"`
+		OriginalPosition  any             `json:"original_position"`
+		Resolved          *bool           `json:"resolved"`
+		Resolvable        *bool           `json:"resolvable"`
+		ParentID          any             `json:"parent_id"`
+		InReplyToID       any             `json:"in_reply_to_id"`
+		ReplyID           any             `json:"reply_id"`
+		Replies           []PRComment     `json:"reply"`
+		CreatedAt         string          `json:"created_at"`
+		UpdatedAt         string          `json:"updated_at"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := decodeCommentIdentity(data, &raw); err != nil {
 		return err
 	}
 	id, err := decodeOptionalID(firstNonNil(raw.NoteID, raw.ID))
@@ -686,12 +728,16 @@ func (c *PRComment) UnmarshalJSON(data []byte) error {
 	if line == 0 {
 		line = positionLine
 	}
+	prNumber, err := decodeCommentParentNumber(raw.PRNumber, raw.PullRequestNumber)
+	if err != nil {
+		return err
+	}
 	reviewKind := "general"
 	rawKind := strings.ToLower(firstNonEmpty(raw.Kind, raw.Type, raw.NoteableType))
 	if path != "" || line > 0 || position > 0 || strings.Contains(rawKind, "inline") || strings.Contains(rawKind, "diff") {
 		reviewKind = "inline"
 	}
-	*c = PRComment{Kind: "pr_comment", ID: id, Body: raw.Body, Author: firstNonEmpty(raw.Author, decodeActor(raw.User)), DiscussionID: discussionID, ReviewKind: reviewKind, Path: path, Line: line, StartLine: startLine, EndLine: endLine, Position: position, OriginalPosition: originalPosition, Resolved: raw.Resolved, Resolvable: raw.Resolvable, ParentID: parentID, Replies: raw.Replies, Positions: positions, CreatedAt: created, UpdatedAt: updated}
+	*c = PRComment{Kind: "pr_comment", ID: id, Body: raw.Body, Author: firstNonEmpty(raw.Author, decodeActor(raw.User)), DiscussionID: discussionID, PRNumber: prNumber, ReviewKind: reviewKind, Path: path, Line: line, StartLine: startLine, EndLine: endLine, Position: position, OriginalPosition: originalPosition, Resolved: raw.Resolved, Resolvable: raw.Resolvable, ParentID: parentID, Replies: raw.Replies, Positions: positions, CreatedAt: created, UpdatedAt: updated}
 	return nil
 }
 

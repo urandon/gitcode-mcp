@@ -25,6 +25,9 @@ const commentRecoveryInstruction = "Use write_mode=recover_only (CLI: --recover-
 var commentReceiptID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 
 func commentWriteFailure(entry cache.AuditTrailEntry, code, phase, state, action, evidence string, attempted *bool) ErrWriteFailure {
+	if !commentReceiptID.MatchString(entry.RemoteID) {
+		entry.RemoteID = ""
+	}
 	advice := commentRecoveryInstruction
 	switch action {
 	case "operator_reconcile":
@@ -79,6 +82,12 @@ func (s *Service) executeTopLevelCommentWrite(ctx context.Context, command strin
 		if !lookup.Retry {
 			return s.recoverTopLevelComment(ctx, command, route, req, prior)
 		}
+		phase := prior.RequestMetadata["write_phase"]
+		if prior.RequestMetadata["comment_route_hash"] == "" || phase != "pre_post" && phase != "post_rejected" {
+			// Old failures did not distinguish an HTTP rejection from, for
+			// example, a timeout or conflicting idempotency response.
+			return WriteCommandResult{}, commentWriteFailure(prior, "write_ambiguous_remote", "legacy_receipt_unconfirmed", "unconfirmed", "operator_reconcile", "This receipt does not establish that the earlier POST was rejected.", nil)
+		}
 		if req.RecoverOnly {
 			phase, state := "post_rejected", "rejected"
 			var attempted *bool
@@ -115,7 +124,9 @@ func (s *Service) executeTopLevelCommentWrite(ctx context.Context, command strin
 	defer cancel()
 	if confirmed.confirmed && commentReceiptID.MatchString(confirmed.remoteID) {
 		expected["write_phase"] = "post_receipt_saved"
-		expected["provider_id"] = confirmed.parentRemoteID
+		if command == "add-comment" && commentReceiptID.MatchString(confirmed.parentRemoteID) {
+			expected["provider_id"] = confirmed.parentRemoteID
+		}
 		pending := audit.WithRequestMetadata(audit.InProgress(route.RepoID, key, command, graph.Record.ID, entry.RemoteType, confirmed.remoteID, fingerprint, "comment ID retained; settlement pending", s.now().UTC()), expected)
 		staged, err := claimer.TransitionAuditEventGeneration(local, pending, entry.CreatedAt, audit.StatusInProgress)
 		if err != nil || !staged {
@@ -174,6 +185,41 @@ func topLevelPRComment(comment gitcode.PRComment) bool {
 		len(comment.Positions) == 0 && !strings.EqualFold(comment.ReviewKind, "inline") && !strings.EqualFold(comment.Kind, "DiffNote")
 }
 
+// Never let an asserted provider parent move an existing identity to the
+// requested issue. Repeat this before publication while holding the lease.
+func (s *Service) topLevelIssueParentAgrees(ctx context.Context, repoID, sourceID string, number int, providerID string) bool {
+	if sourceID == "" {
+		sourceID = fallbackSourceID("issue", strconv.Itoa(number))
+	}
+	matchesKnownOwner := func(kind, alias string) bool {
+		ident, err := s.store.ResolveAliasScoped(ctx, repoID, cache.RemoteAlias{Type: kind, ID: alias})
+		return isCacheNotFound(err) || err == nil && ident.SourceID == sourceID
+	}
+	if !matchesKnownOwner("issue", strconv.Itoa(number)) {
+		return false
+	}
+	if providerID == "" {
+		return true
+	}
+	if !commentReceiptID.MatchString(providerID) || !matchesKnownOwner("gitcode_issue_id", providerID) {
+		return false
+	}
+	aliases, err := s.store.GetIdentityMapScoped(ctx, repoID, sourceID)
+	if err != nil {
+		return false
+	}
+	hasProvider := false
+	for _, alias := range aliases {
+		if alias.AliasType == "gitcode_issue_id" {
+			if alias.Alias == providerID {
+				return true
+			}
+			hasProvider = true
+		}
+	}
+	return !hasProvider
+}
+
 func findBoundComment[T any](items []T, id string, identify func(T) string) (match T, found bool, duplicate bool) {
 	for _, item := range items {
 		if identify(item) != id {
@@ -211,10 +257,12 @@ func (s *Service) readBackTopLevelComment(ctx context.Context, command string, r
 		if !found {
 			return confirmed, graph, notSeen
 		}
-		if duplicate || c.Body != req.Body || c.IssueNumber != 0 && c.IssueNumber != req.Number || parent != "" && c.IssueID != "" && c.IssueID != parent {
+		providerParent := firstNonEmptyString(parent, c.IssueID)
+		if duplicate || c.Body != req.Body || c.IssueNumber != 0 && c.IssueNumber != req.Number || parent != "" && c.IssueID != "" && c.IssueID != parent ||
+			!s.topLevelIssueParentAgrees(ctx, route.RepoID, req.IssueID, req.Number, providerParent) {
 			return confirmed, graph, mismatch
 		}
-		r := gitcode.WriteResult[gitcode.Comment]{Record: c, Confirmed: true, RemoteID: prior.RemoteID, ParentIssueNumber: req.Number, ParentIssueID: firstNonEmptyString(parent, c.IssueID), ConfirmedAt: now}
+		r := gitcode.WriteResult[gitcode.Comment]{Record: c, Confirmed: true, RemoteID: prior.RemoteID, ParentIssueNumber: req.Number, ParentIssueID: providerParent, ConfirmedAt: now}
 		confirmed, graph, err = s.commentWriteGraph(ctx, route.RepoID, req.Number, req.IssueID, c, r, now)
 	} else {
 		items, readErr := read.ReadPRCommentPage(ctx, gitcode.PRRequest{Owner: route.Owner, Repo: route.Name, Number: req.Number})
@@ -289,6 +337,14 @@ func (s *Service) finalizeTopLevelComment(ctx context.Context, command string, r
 	// An issue-comment graph carries its parent. Refresh the parent from the
 	// cache inside the writer lease rather than publishing an older copy.
 	if command == "add-comment" {
+		if !s.topLevelIssueParentAgrees(ctx, route.RepoID, graph.Record.ID, req.Number, pending.RequestMetadata["provider_id"]) {
+			return WriteCommandResult{}, commentWriteFailure(pending, "write_ambiguous_readback_failed", "parent_mismatch", "unconfirmed", "operator_reconcile", "The receipt conflicts with the selected cached issue.", yesCommentAttempt())
+		}
+		for _, identity := range graph.Identities {
+			if identity.AliasType == "gitcode_issue_id" && !s.topLevelIssueParentAgrees(ctx, route.RepoID, graph.Record.ID, req.Number, identity.Alias) {
+				return WriteCommandResult{}, commentWriteFailure(pending, "write_ambiguous_readback_failed", "parent_mismatch", "unconfirmed", "operator_reconcile", "The provider parent conflicts with the selected cached issue.", yesCommentAttempt())
+			}
+		}
 		if parent, err := s.store.GetRecord(ctx, graph.Record.RepoID, graph.Record.ID); err == nil {
 			graph.Record = parent
 		} else if !isCacheNotFound(err) {
@@ -302,6 +358,9 @@ func (s *Service) finalizeTopLevelComment(ctx context.Context, command string, r
 		return fail()
 	}
 	metadata := cloneStringMap(pending.RequestMetadata)
+	if !commentReceiptID.MatchString(confirmed.parentRemoteID) {
+		confirmed.parentRemoteID = ""
+	}
 	for k, v := range writeAuditMetadata(command, pending.IdempotencyKey, pending.PayloadHash, graph.Record.RemoteType, confirmed) {
 		if k != "remote_type" {
 			metadata[k] = v

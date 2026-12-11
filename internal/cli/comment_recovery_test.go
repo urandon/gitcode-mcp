@@ -23,7 +23,7 @@ func TestCLICommentRecoveryFlagAndError(t *testing.T) {
 	}
 	for _, format := range []string{"text", "json"} {
 		var out bytes.Buffer
-		if code := writeCommandError(&out, format, startupPlan{ProviderMode: "live-http"}, err); code == 0 || !strings.Contains(out.String(), "do not post again") {
+		if code := writeCommandError(&out, format, startupPlan{ProviderMode: "live-http"}, err); code == 0 || !strings.Contains(out.String(), "do not post again") || strings.Contains(out.String(), "http_attempted") {
 			t.Fatal("expected actionable comment recovery error")
 		}
 		if format == "json" {

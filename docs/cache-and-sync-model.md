@@ -326,6 +326,8 @@ a pending receipt and requires the original binding, parent and payload.
 Successful readback refreshes the applicable cached comment and audit receipt.
 If the attempt is interrupted without a saved ID, retain the fence for
 operator reconciliation. No timeout or missing result authorizes a new key.
+Legacy failed comment receipts without a verified rejection phase are
+unconfirmed; they cannot authorize another POST.
 
 Issue updates use the same durable-claim principle around PATCH. The HTTP
 adapter reads a canonical issue preimage, invokes the service claim callback,
