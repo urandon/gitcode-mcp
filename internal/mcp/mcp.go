@@ -299,6 +299,7 @@ type rpcError struct {
 }
 
 type errorData struct {
+	CacheRead            *service.CacheReadEvidence    `json:"cache_read,omitempty"`
 	ForegroundWork       *service.ForegroundSyncWork   `json:"foreground_work,omitempty"`
 	Effects              *capability.OnboardingEffects `json:"effects,omitempty"`
 	IssueReadback        *gitcode.IssueUpdateReadback  `json:"issue_readback,omitempty"`
@@ -478,7 +479,7 @@ type toolRegistry map[string]registeredTool
 var toolDefs = []toolDefinition{
 	{
 		Name:        "search_sources",
-		Description: "Search cached sources with hybrid retrieval, constrained by status, exact labels (all/any) and literal case-sensitive title_contains. Omit query for metadata-only selection without embedding calls. Results describe cached positive metadata, never complete remote coverage. Use mode=full_text for deterministic text search.",
+		Description: "Search cached sources with hybrid retrieval, constrained by status, exact labels (all/any) and literal case-sensitive title_contains. Omit query for metadata-only selection without embedding calls. Check cache_read for the local result state, not remote coverage, and fallback_reason for hybrid degradation. Use mode=full_text for deterministic text search.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
@@ -499,7 +500,7 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "get_source",
-		Description: "Read a cached source by stable id. Default: bounded body, no embedded links. Continue with body_page.next_body_offset; use source_backlinks for incoming links.",
+		Description: "Read a cached source by stable id. A not_found cache miss does not establish remote absence. Default: bounded body, no embedded links. Continue with body_page.next_body_offset; use source_backlinks for incoming links.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
@@ -514,7 +515,7 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "list_sources",
-		Description: "List cached sources with status, exact labels (labels_match=all|any) and literal case-sensitive title_contains filters. Example: kind=issue, status=open, labels=[bug]. No embedding or live fetch; cached positive membership only.",
+		Description: "List cached sources with status, exact labels (labels_match=all|any) and literal case-sensitive title_contains filters. Example: kind=issue, status=open, labels=[bug]. Check cache_read to distinguish an empty cache, no cached matches, or an exhausted page. No live fetch or embeddings.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
@@ -578,7 +579,7 @@ var toolDefs = []toolDefinition{
 	},
 	{
 		Name:        "source_backlinks",
-		Description: "List cached sources that link to the given id, ordered by stable source id. Defaults to 20 results; continue with offset. For typed evidence and body mentions use source_relationships.",
+		Description: "List cached sources that link to the given id, ordered by stable source id. Check cache_read for empty results; continue with next_offset when present. For typed evidence and body mentions use source_relationships.",
 		InputSchema: inputSchema{
 			Type: "object",
 			Properties: map[string]schemaProp{
@@ -2902,6 +2903,24 @@ func (s *Server) writeOperationalError(id *json.RawMessage, err error, ctx domai
 		data.RepoID = strings.TrimSpace(ctx.RepoID)
 	}
 	title := domainErrorTitle(data.Code)
+	var miss service.CacheReadError
+	if errors.As(err, &miss) {
+		data.CacheRead = miss.Evidence
+		data.RepoID = miss.RepoID
+		data.Remediation = service.CacheReadOperatorHandoff
+		if mode, ok := lifecycleProviderMode(s.svc); ok && mode == gitcode.ProviderModeLive && !s.toolDisabledByPolicy("sync_live") {
+			if args := miss.SyncArguments(); args != nil {
+				encoded, _ := json.Marshal(args) // Strings and booleans only.
+				data.Remediation = "For an explicit refresh, call sync_live with " + string(encoded)
+				if args["remote_alias"] != nil {
+					data.Remediation += ", then retry with the returned results[0].record.stable_source_id."
+				} else {
+					data.Remediation += ", then retry."
+				}
+			}
+		}
+		title = miss.Error() + ". " + data.Remediation
+	}
 	if writeErr.CommentRecovery != nil {
 		data.CommentRecovery, data.HTTPAttempted = writeErr.CommentRecovery, nil
 		data.Code, data.FailureClass, data.Message = writeErr.Code, writeErr.Code, writeErr.CommentRecovery.Evidence

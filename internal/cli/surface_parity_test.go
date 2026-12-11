@@ -13,12 +13,17 @@ import (
 	"time"
 
 	"gitcode-mcp/internal/cache"
+	"gitcode-mcp/internal/capability"
 	"gitcode-mcp/internal/gitcode"
 	"gitcode-mcp/internal/mcp"
 	"gitcode-mcp/internal/service"
 )
 
 func parityCache(t *testing.T) *service.Service {
+	return parityCacheWithRows(t, 24)
+}
+
+func parityCacheWithRows(t *testing.T, count int) *service.Service {
 	t.Helper()
 	ctx := context.Background()
 	store, err := cache.NewInMemorySQLiteStore(ctx)
@@ -30,7 +35,7 @@ func parityCache(t *testing.T) *service.Service {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for i := 1; i <= 24; i++ {
+	for i := 1; i <= count; i++ {
 		provenance := cache.ProvenanceLive
 		if i%2 == 0 {
 			provenance = cache.ProvenanceFixture
@@ -161,7 +166,6 @@ func TestCachedReadErrorParity(t *testing.T) {
 		{"search zero", "search_sources", "invalid_query", []string{"search", "Parity", "--limit", "0"}, map[string]any{"query": "Parity", "limit": 0}},
 		{"search mode", "search_sources", "invalid_query", []string{"search", "Parity", "--mode", "unsupported"}, map[string]any{"query": "Parity", "mode": "unsupported"}},
 		{"search empty", "search_sources", "invalid_query", []string{"search", " "}, map[string]any{"query": " "}},
-		{"list missing kind", "list_sources", "cache_empty", []string{"list", "--kind", "unknown"}, map[string]any{"kind": "unknown"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := parityCache(t)
@@ -174,6 +178,151 @@ func TestCachedReadErrorParity(t *testing.T) {
 				t.Fatalf("typed errors differ: CLI exit=%d code=%s MCP=%s want=%s", exit, envelope.Code, code, tc.want)
 			}
 		})
+	}
+}
+
+func TestCacheReadEmptyPageParity(t *testing.T) {
+	svc := parityCache(t)
+	for _, tc := range []struct {
+		name, tool, want string
+		cli              []string
+		mcp              map[string]any
+	}{
+		{"missing kind", "list_sources", service.CacheReadNoMatches, []string{"list", "--kind", "wiki"}, map[string]any{"kind": "wiki"}},
+		{"label miss", "list_sources", service.CacheReadNoMatches, []string{"list", "--filter-label", "never"}, map[string]any{"labels": []string{"never"}}},
+		{"exhausted", "list_sources", service.CacheReadPageExhausted, []string{"list", "--offset", "24"}, map[string]any{"offset": 24}},
+		{"hybrid fallback", "search_sources", service.CacheReadNoMatches, []string{"search", "nonexistentword"}, map[string]any{"query": "nonexistentword"}},
+		{"backlinks", "source_backlinks", service.CacheReadNoMatches, []string{"backlinks", "ISSUE-01"}, map[string]any{"id": "ISSUE-01"}},
+		{"backlinks exhausted", "source_backlinks", service.CacheReadPageExhausted, []string{"backlinks", "ISSUE-01", "--offset", "2"}, map[string]any{"id": "ISSUE-01", "offset": 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cliJSON, exit := parityCLI(t, svc, tc.cli)
+			var wire bytes.Buffer
+			mcpJSON, code := parityMCPCall(t, tc.tool, tc.mcp, func(in io.Reader, out io.Writer) *mcp.Server {
+				return mcp.New(in, io.MultiWriter(out, &wire), io.Discard, svc, nil)
+			})
+			if exit != 0 || code != "" {
+				t.Fatalf("CLI exit=%d, MCP code=%s", exit, code)
+			}
+			var cli, mcp struct {
+				CacheRead      service.CacheReadEvidence `json:"cache_read"`
+				HasMore        bool                      `json:"has_more"`
+				NextOffset     *int                      `json:"next_offset"`
+				FallbackReason string                    `json:"fallback_reason"`
+			}
+			if json.Unmarshal(cliJSON, &cli) != nil || json.Unmarshal(mcpJSON, &mcp) != nil || cli != mcp {
+				t.Fatal("structured evidence diverged")
+			}
+			if cli.CacheRead.State != tc.want || cli.CacheRead.Scope != "selected_repository_cache" || cli.CacheRead.RemoteCoverage != "unknown" || cli.HasMore || cli.NextOffset != nil {
+				t.Fatalf("unexpected page evidence: %+v", cli)
+			}
+			if tc.name == "hybrid fallback" && cli.FallbackReason != "rag_disabled" {
+				t.Fatalf("lost fallback evidence: %+v", cli)
+			}
+			cliText, textExit := parityCLIFormat(t, svc, tc.cli, "text")
+			for _, fragment := range []string{"cache_read_state=" + tc.want, "remote_coverage=unknown"} {
+				if textExit != 0 || !bytes.Contains(cliText, []byte(fragment)) || !bytes.Contains(wire.Bytes(), []byte(fragment)) {
+					t.Fatalf("missing evidence %q in one of the text surfaces", fragment)
+				}
+			}
+		})
+	}
+}
+
+func TestCachedRecordMissRecoveryParity(t *testing.T) {
+	svc := parityCache(t)
+	denySync, err := capability.CompilePolicy(false, capability.PolicyLayer{Source: "machine", Specification: &capability.Specification{Ceiling: capability.Rule{Deny: []string{"sync_live"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliJSON, exit := parityCLI(t, svc, []string{"get", "issue:99"})
+	if exit != 3 || !bytes.Contains(cliJSON, []byte(service.CacheReadOperatorHandoff)) || !bytes.Contains(cliJSON, []byte(service.CacheReadRecordNotCached)) {
+		t.Fatalf("offline CLI miss: exit=%d, result=%s", exit, cliJSON)
+	}
+	for _, tc := range []struct {
+		name        string
+		access      mcp.ToolAccess
+		live        bool
+		policy      *capability.Policy
+		id          string
+		wantRefresh bool
+	}{
+		{"read ceiling", mcp.ToolAccessRead, true, nil, "issue:99", false},
+		{"denied sync", mcp.ToolAccessWrite, true, denySync, "issue:99", false},
+		{"fixture provider", mcp.ToolAccessWrite, false, nil, "issue:99", false},
+		{"live", mcp.ToolAccessWrite, true, nil, "issue:99", true},
+		{"unbound scope", mcp.ToolAccessWrite, true, nil, "wiki:home", false},
+		{"stable ID is not a number", mcp.ToolAccessWrite, true, nil, "ISSUE-99", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire bytes.Buffer
+			_, code := parityMCPCall(t, "get_source", map[string]any{"id": tc.id}, func(in io.Reader, out io.Writer) *mcp.Server {
+				result := io.MultiWriter(out, &wire)
+				srv := mcp.NewWithToolAccess(in, result, io.Discard, svc, nil, tc.access)
+				if tc.live {
+					srv = mcp.NewWithToolAccess(in, result, io.Discard, &paritySyncSpy{Service: svc}, nil, tc.access)
+				}
+				srv.SetCapabilityPolicy(tc.policy)
+				return srv
+			})
+			var response struct {
+				Error struct {
+					Message string
+					Data    struct {
+						CacheRead   service.CacheReadEvidence `json:"cache_read"`
+						Remediation string
+					}
+				}
+			}
+			if json.Unmarshal(wire.Bytes(), &response) != nil || code != "not_found" || response.Error.Data.CacheRead.State != service.CacheReadRecordNotCached {
+				t.Fatal("missing exact-record error evidence")
+			}
+			remediation := response.Error.Data.Remediation
+			if tc.wantRefresh {
+				if !strings.Contains(remediation, `call sync_live with {"issues":true,"remote_alias":"issue:99","repo_id":"fixture"}`) ||
+					!strings.Contains(remediation, "retry with the returned results[0].record.stable_source_id") {
+					t.Fatalf("wrong targeted remediation: %s", remediation)
+				}
+			} else if remediation != service.CacheReadOperatorHandoff {
+				t.Fatalf("expected operator handoff, got %q", remediation)
+			}
+			if !strings.Contains(response.Error.Message, remediation) || !strings.Contains(response.Error.Message, "remote coverage is unknown") {
+				t.Fatal("text-only agent did not receive the evidence and remediation")
+			}
+		})
+	}
+}
+
+func TestCacheReadEmptyRepositoryParity(t *testing.T) {
+	svc := parityCacheWithRows(t, 0)
+	raw, exit := parityCLI(t, svc, []string{"list"})
+	_, class := parityMCP(t, svc, "list_sources", map[string]any{})
+	if exit != 2 || class != "cache_empty" || !bytes.Contains(raw, []byte(`"state":"cache_empty"`)) {
+		t.Fatalf("true empty cache: CLI exit=%d, MCP code=%s", exit, class)
+	}
+	cli, exit := parityCLI(t, svc, []string{"search", "needle"})
+	remote, class := parityMCP(t, svc, "search_sources", map[string]any{"query": "needle"})
+	var a, b service.SearchSourcesResult
+	if exit != 0 || class != "" || json.Unmarshal(cli, &a) != nil || json.Unmarshal(remote, &b) != nil ||
+		a.CacheRead == nil || b.CacheRead == nil || a.CacheRead.State != service.CacheReadEmpty || *a.CacheRead != *b.CacheRead {
+		t.Fatalf("empty search: CLI exit=%d, MCP code=%s, CLI result=%s, MCP result=%s", exit, class, cli, remote)
+	}
+}
+
+func TestCacheReadCLIRefreshPreservesCacheOverride(t *testing.T) {
+	var out, stderr bytes.Buffer
+	cacheOverride := filepath.Join(t.TempDir(), "explicit.db")
+	opts := options{repo: "fixture", format: "json", cachePath: cacheOverride}
+	exit := dispatch(context.Background(), parityCache(t), "get", []string{"issue:99"}, opts, &out, &stderr, startupPlan{}, localCommandDeps{})
+	var failure struct {
+		Remediation string `json:"remediation"`
+	}
+	if exit != 3 || json.Unmarshal(stderr.Bytes(), &failure) != nil ||
+		!strings.Contains(failure.Remediation, "append the original --cache-path option") ||
+		!strings.Contains(failure.Remediation, "gitcode-mcp sync --repo 'fixture' --issues --input 'issue:99' --format json") ||
+		!strings.Contains(failure.Remediation, "retry with the returned record.stable_source_id") ||
+		strings.Contains(stderr.String(), cacheOverride) {
+		t.Fatal("remediation must require the same cache without revealing its path")
 	}
 }
 

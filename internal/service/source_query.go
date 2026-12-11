@@ -16,9 +16,10 @@ const (
 
 // SourcePageContinuation describes this read, not provider coverage or a snapshot.
 type SourcePageContinuation struct {
-	HasMore    bool   `json:"has_more"`
-	NextOffset *int   `json:"next_offset,omitempty"`
-	PageScope  string `json:"page_scope"`
+	HasMore    bool               `json:"has_more"`
+	NextOffset *int               `json:"next_offset,omitempty"`
+	PageScope  string             `json:"page_scope"`
+	CacheRead  *CacheReadEvidence `json:"cache_read,omitempty"`
 }
 
 func sourcePageContinuation(scope string, offset, limit int, more bool) SourcePageContinuation {
@@ -35,7 +36,11 @@ func (p SourcePageContinuation) Text() string {
 	if p.NextOffset != nil {
 		text += fmt.Sprintf(" next_offset=%d", *p.NextOffset)
 	}
-	return text + "\n"
+	text += "\n"
+	if p.CacheRead != nil {
+		text += p.CacheRead.Text()
+	}
+	return text
 }
 
 func SourceQueryPage(limit, offset int) (int, error) {

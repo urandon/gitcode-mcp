@@ -741,6 +741,18 @@ func (s *Service) SearchSources(ctx context.Context, req SearchSourcesRequest) (
 	if policyErr := s.authorizePolicy("SearchSources"); policyErr != nil {
 		return zeroPolicyValue[SearchSourcesResult](), policyErr
 	}
+	result, err := s.searchSources(ctx, req)
+	if err != nil || result.CacheRead != nil {
+		return result, err
+	}
+	result.CacheRead, err = s.sourceCachePage(ctx, result.RepoID, req.Offset, len(result.Results))
+	if err != nil {
+		return SearchSourcesResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) searchSources(ctx context.Context, req SearchSourcesRequest) (SearchSourcesResult, error) {
 	repoID, err := s.requireRepo(ctx, req.RepoID, "search")
 	if err != nil {
 		return SearchSourcesResult{}, err
@@ -1198,15 +1210,16 @@ func (s *Service) GetSource(ctx context.Context, req GetSourceRequest) (SourceRe
 		return SourceRecord{}, err
 	}
 	if budget > 0 {
-		return s.getBoundedSource(ctx, repoID, req, budget)
+		record, err := s.getBoundedSource(ctx, repoID, req, budget)
+		return record, s.cachedRecordMiss(ctx, repoID, req.ID, req.AliasType, req.AliasID, err)
 	}
 	id, err := s.resolveScopedStableID(ctx, repoID, req.ID, req.AliasType, req.AliasID)
 	if err != nil {
-		return SourceRecord{}, err
+		return SourceRecord{}, s.cachedRecordMiss(ctx, repoID, req.ID, req.AliasType, req.AliasID, err)
 	}
 	source, err := s.store.GetSourceScoped(ctx, repoID, id)
 	if err != nil {
-		return SourceRecord{}, normalizeError(err, "source", id)
+		return SourceRecord{}, s.cachedRecordMiss(ctx, repoID, req.ID, req.AliasType, req.AliasID, normalizeError(err, "source", id))
 	}
 	links, err := s.store.ListLinks(ctx, cache.LinkFilter{RepoID: repoID, SourceID: source.ID})
 	if err != nil {
@@ -1254,19 +1267,21 @@ func (s *Service) listSources(ctx context.Context, req ListSourcesRequest) (List
 	if err != nil {
 		return ListSourcesResult{}, normalizeError(err, "sources", "")
 	}
-	if len(sources) == 0 && filters == nil {
-		if req.Offset == 0 || req.Limit <= 0 {
-			return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
-		}
-		// An exhausted page is not the same as an initially empty selection.
-		query.Limit, query.Offset = 1, 0
-		first, err := s.store.ListSources(ctx, query)
+	var evidence *CacheReadEvidence
+	if req.Limit > 0 {
+		evidence, err = s.sourceCachePage(ctx, repoID, req.Offset, len(sources))
 		if err != nil {
-			return ListSourcesResult{}, normalizeError(err, "sources", "")
+			return ListSourcesResult{}, err
 		}
-		if len(first) == 0 {
-			return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
+		if evidence.State == CacheReadEmpty && filters == nil {
+			miss := CacheReadError{Evidence: evidence, RepoID: repoID, cause: ErrCacheEmpty{}}
+			if selection, ok := sourceKindSyncSelection(req.Kind); ok && (req.Provenance == "" || req.Provenance == string(cache.ProvenanceLive)) {
+				miss.setRefresh(ctx, s, selection, "")
+			}
+			return ListSourcesResult{}, miss
 		}
+	} else if len(sources) == 0 && filters == nil {
+		return ListSourcesResult{}, ErrCacheEmpty{Message: "cache has no sources"}
 	}
 	sort.SliceStable(sources, func(i, j int) bool {
 		if sources[i].ID != sources[j].ID {
@@ -1284,7 +1299,9 @@ func (s *Service) listSources(ctx context.Context, req ListSourcesRequest) (List
 	for _, source := range sources {
 		out = append(out, sourceSummary(source))
 	}
-	return ListSourcesResult{RepoID: repoID, Results: out, Limit: req.Limit, Offset: req.Offset, Filters: filters, SourcePageContinuation: sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)}, nil
+	page := sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)
+	page.CacheRead = evidence
+	return ListSourcesResult{RepoID: repoID, Results: out, Limit: req.Limit, Offset: req.Offset, Filters: filters, SourcePageContinuation: page}, nil
 }
 
 func (s *Service) GetBacklinks(ctx context.Context, req GetBacklinksRequest) (BacklinksResult, error) {
@@ -1308,6 +1325,9 @@ func (s *Service) getBacklinks(ctx context.Context, req GetBacklinksRequest) (Ba
 	}
 	id, err := s.resolveScopedStableID(ctx, repoID, req.ID, req.AliasType, req.AliasID)
 	if err != nil {
+		if req.Limit > 0 {
+			err = s.cachedRecordMiss(ctx, repoID, req.ID, req.AliasType, req.AliasID, err)
+		}
 		return BacklinksResult{}, err
 	}
 	var backlinks []cache.Source
@@ -1333,7 +1353,12 @@ func (s *Service) getBacklinks(ctx context.Context, req GetBacklinksRequest) (Ba
 	for _, source := range backlinks {
 		out = append(out, BacklinkResult{SourceSummary: sourceSummary(source), TargetID: id})
 	}
-	return BacklinksResult{RepoID: repoID, ID: id, Backlinks: out, Limit: req.Limit, Offset: req.Offset, SourcePageContinuation: sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)}, nil
+	page := sourcePageContinuation(pageScopeCache, req.Offset, req.Limit, more)
+	if req.Limit > 0 {
+		// The target was resolved in this repository, so the cache is not empty.
+		page.CacheRead = observedCachePage(req.Offset, len(out))
+	}
+	return BacklinksResult{RepoID: repoID, ID: id, Backlinks: out, Limit: req.Limit, Offset: req.Offset, SourcePageContinuation: page}, nil
 }
 
 func (s *Service) ResolveID(ctx context.Context, req ResolveIDRequest) (ResolvedID, error) {

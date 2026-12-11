@@ -74,6 +74,22 @@ expand that window and change the fusion order; an exhausted hybrid window
 does not prove there are no other matches. Neither scope is a snapshot
 cursor or provider inventory: cache changes between calls can shift rows.
 
+Lists, searches, and standalone backlinks report `cache_read.state`:
+`matches`, `cache_empty` (no source records in the selected repository
+cache), `no_cached_matches` (no first-page match in a nonempty cache), or
+`page_exhausted` (no rows at the requested nonzero offset in this page
+scope). A plain list against an empty repository cache retains its
+`cache_empty` error; exact source and backlink target misses retain
+`not_found` with `cache_read.state=record_not_cached`.
+All these outcomes report `cache_read.remote_coverage=unknown`. A recent
+`updated_at` on a cached record says nothing about uncached records.
+For a cache miss, follow the explicit scoped refresh in `remediation` when
+available. A read-limited instance hands off to an operator or authorized
+instance instead. Keep the same cache, including any CLI `--cache-path`
+override. After a successful exact refresh, retry with its returned stable
+source ID rather than guessing which alias the cache stored. No cached read
+runs the refresh itself.
+
 ### Issue metadata selection
 
 `list_sources` and `search_sources` accept `status`, `labels` (at most 32
