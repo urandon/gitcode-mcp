@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 
 	"gitcode-mcp/internal/cache"
@@ -172,11 +173,17 @@ func TestSourceGraphSnapshotParityAndBoundedPages(t *testing.T) {
 	if err != nil || first.NextCursor == "" {
 		t.Fatalf("cannot acquire continuation: %+v %v", first, err)
 	}
+	var invalid ErrInvalidQuery
+	if _, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "edges", Limit: 1, Cursor: first.NextCursor}); !errors.As(err, &invalid) || invalid.Field != "cursor" {
+		t.Fatalf("a node cursor must not be accepted for an edge page: %v", err)
+	}
+	if _, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Kind: "issue_comment", Limit: 1, Cursor: first.NextCursor}); !errors.As(err, &invalid) || invalid.Field != "cursor" {
+		t.Fatalf("a cursor must be bound to its filters: %v", err)
+	}
 	if err := store.UpsertSource(ctx, cache.Source{RepoID: detailRepo, ID: "ISSUE-44", Kind: "issue", Path: "issues/44.md", Title: "New revision", ContentHash: "hash-graph-new"}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Limit: 1, Cursor: first.NextCursor})
-	var invalid ErrInvalidQuery
 	if !errors.As(err, &invalid) || invalid.Field != "cursor" {
 		t.Fatalf("superseded cursor must fail closed, got %v", err)
 	}
@@ -185,6 +192,9 @@ func TestSourceGraphSnapshotParityAndBoundedPages(t *testing.T) {
 		{RepoID: detailRepo, Mode: "edges", Limit: MaxSourceGraphEdgeLimit + 1},
 		{RepoID: detailRepo, Mode: "snapshot", Limit: 1},
 		{RepoID: detailRepo, Mode: "not-a-mode"},
+		{RepoID: detailRepo, Mode: "nodes", Kind: "NOT-A-KIND"},
+		{RepoID: detailRepo, Mode: "edges", Origin: "provider_confirmed_guess"},
+		{RepoID: detailRepo, Mode: "nodes", Query: strings.Repeat("x", 257)},
 	} {
 		_, err := svc.ReadSourceGraph(ctx, request)
 		if !errors.As(err, &invalid) {
@@ -194,6 +204,47 @@ func TestSourceGraphSnapshotParityAndBoundedPages(t *testing.T) {
 	if !sourceGraphSnapshotFits(cache.SourceGraphCounts{Nodes: SourceGraphSnapshotNodeCap, Edges: SourceGraphSnapshotEdgeCap}) ||
 		sourceGraphSnapshotFits(cache.SourceGraphCounts{Nodes: SourceGraphSnapshotNodeCap + 1, Edges: 1}) {
 		t.Fatal("snapshot cap boundary is wrong")
+	}
+}
+
+func TestSourceGraphRevisionIncludesGraphVisibleMetadata(t *testing.T) {
+	ctx := context.Background()
+	store := detailStore(t)
+	seedSourceGraphFixture(t, store)
+	// Use the real SQLite store here so graph reads exercise the read
+	// transaction and content-derived digest rather than the test wrapper.
+	svc := New(store)
+	first, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Kind: "issue", Limit: 1})
+	if err != nil || first.NextCursor == "" {
+		t.Fatalf("cannot acquire continuation: %+v %v", first, err)
+	}
+	beforeState, err := store.GetRepoContentState(ctx, detailRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := store.GetSourceScoped(ctx, detailRepo, "ISSUE-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Title = "Renamed without changing content"
+	if err := store.UpsertSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	afterState, err := store.GetRepoContentState(ctx, detailRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeState.ContentGeneration != afterState.ContentGeneration {
+		t.Fatalf("fixture did not preserve content generation across metadata-only change: %d -> %d", beforeState.ContentGeneration, afterState.ContentGeneration)
+	}
+	_, err = svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Kind: "issue", Limit: 1, Cursor: first.NextCursor})
+	var invalid ErrInvalidQuery
+	if !errors.As(err, &invalid) || invalid.Field != "cursor" {
+		t.Fatalf("metadata-only graph change must invalidate the old cursor: %v", err)
+	}
+	second, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Kind: "issue", Limit: 1})
+	if err != nil || second.Revision == first.Revision {
+		t.Fatalf("metadata-only graph change must change the revision: first=%q second=%q err=%v", first.Revision, second.Revision, err)
 	}
 }
 

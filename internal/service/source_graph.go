@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -72,6 +74,7 @@ type SourceGraphResult struct {
 type sourceGraphCursor struct {
 	Revision string `json:"r"`
 	Offset   int    `json:"o"`
+	Query    string `json:"q"`
 }
 
 func graphFilterToken(value string) bool {
@@ -92,33 +95,45 @@ func sourceGraphSnapshotFits(counts cache.SourceGraphCounts) bool {
 	return counts.Nodes <= SourceGraphSnapshotNodeCap && counts.Edges <= SourceGraphSnapshotEdgeCap
 }
 
-func sourceGraphRevision(ctx context.Context, store cache.Store, repoID string, counts cache.SourceGraphCounts) (string, error) {
-	content, err := store.GetRepoContentState(ctx, repoID)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("v1.%d.%d.%d.%d", content.ContentGeneration, counts.Nodes, counts.Edges, counts.SelfMentions), nil
+func sourceGraphQueryFingerprint(repoID, mode string, req SourceGraphRequest) string {
+	canonical := strings.Join([]string{
+		repoID, mode, req.Kind, strings.TrimSpace(req.Query), req.EdgeType,
+		req.Origin, req.SourceKind, req.SourceID, req.TargetID,
+	}, "\x00")
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:16])
 }
 
-func encodeSourceGraphCursor(revision string, offset int) string {
-	data, err := json.Marshal(sourceGraphCursor{Revision: revision, Offset: offset})
+func parseSourceGraphCursor(raw string) (sourceGraphCursor, error) {
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return sourceGraphCursor{}, ErrInvalidQuery{Field: "cursor", Message: "cursor is invalid"}
+	}
+	var cursor sourceGraphCursor
+	if err := json.Unmarshal(data, &cursor); err != nil || cursor.Offset < 0 || cursor.Revision == "" {
+		return sourceGraphCursor{}, ErrInvalidQuery{Field: "cursor", Message: "cursor is invalid"}
+	}
+	return cursor, nil
+}
+
+func encodeSourceGraphCursor(revision string, offset int, queryFingerprint string) string {
+	data, err := json.Marshal(sourceGraphCursor{Revision: revision, Offset: offset, Query: queryFingerprint})
 	if err != nil {
 		return ""
 	}
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func decodeSourceGraphCursor(raw, revision string) (int, error) {
-	data, err := base64.RawURLEncoding.DecodeString(raw)
+func decodeSourceGraphCursor(raw, revision, queryFingerprint string) (int, error) {
+	cursor, err := parseSourceGraphCursor(raw)
 	if err != nil {
-		return 0, ErrInvalidQuery{Field: "cursor", Message: "cursor is invalid"}
-	}
-	var cursor sourceGraphCursor
-	if err := json.Unmarshal(data, &cursor); err != nil || cursor.Offset < 0 || cursor.Revision == "" {
-		return 0, ErrInvalidQuery{Field: "cursor", Message: "cursor is invalid"}
+		return 0, err
 	}
 	if cursor.Revision != revision {
 		return 0, ErrInvalidQuery{Field: "cursor", Message: "snapshot changed; restart the graph from the first page"}
+	}
+	if cursor.Query != queryFingerprint {
+		return 0, ErrInvalidQuery{Field: "cursor", Message: "cursor does not match this graph mode or filter; restart from the first page"}
 	}
 	return cursor.Offset, nil
 }
@@ -170,16 +185,67 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		mode = "snapshot"
 	}
 	switch mode {
-	case "snapshot", "nodes", "edges", "summary":
+	case "snapshot":
+		if req.Cursor != "" || req.Limit != 0 || req.Kind != "" || req.Query != "" || req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "snapshot mode does not accept page or filter arguments"}
+		}
+	case "summary":
+		if req.Cursor != "" || req.Limit != 0 || req.Kind != "" || req.Query != "" || req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "summary mode does not accept page or filter arguments"}
+		}
+	case "nodes":
+		if req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "node pages accept only node filters"}
+		}
+		if _, err := sourceGraphLimit(req.Limit, DefaultSourceGraphNodeLimit, MaxSourceGraphNodeLimit, "limit"); err != nil {
+			return SourceGraphResult{}, err
+		}
+		if req.Cursor != "" {
+			if _, err := parseSourceGraphCursor(req.Cursor); err != nil {
+				return SourceGraphResult{}, err
+			}
+		}
+	case "edges":
+		if req.Kind != "" || req.Query != "" {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "edge pages accept only edge filters"}
+		}
+		if _, err := sourceGraphLimit(req.Limit, DefaultSourceGraphEdgeLimit, MaxSourceGraphEdgeLimit, "limit"); err != nil {
+			return SourceGraphResult{}, err
+		}
+		if req.Cursor != "" {
+			if _, err := parseSourceGraphCursor(req.Cursor); err != nil {
+				return SourceGraphResult{}, err
+			}
+		}
 	default:
 		return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "mode must be snapshot, nodes, edges, or summary"}
 	}
 
-	counts, err := s.store.GetSourceGraphCounts(ctx, repoID)
+	type graphReader interface {
+		GetSourceGraphCounts(context.Context, string) (cache.SourceGraphCounts, error)
+		SourceGraphDigest(context.Context, string) (string, error)
+		ListSourceGraphNodes(context.Context, cache.SourceGraphNodeFilter) ([]cache.SourceGraphNode, error)
+		CountSourceGraphNodes(context.Context, cache.SourceGraphNodeFilter) (int, error)
+		ListSourceGraphEdges(context.Context, cache.SourceGraphEdgeFilter) ([]cache.SourceGraphEdge, error)
+		CountSourceGraphEdges(context.Context, cache.SourceGraphEdgeFilter) (int, error)
+	}
+	reader := graphReader(s.store)
+	if transactional, ok := s.store.(interface {
+		BeginSourceGraphRead(context.Context) (*cache.SourceGraphRead, error)
+	}); ok {
+		snapshot, err := transactional.BeginSourceGraphRead(ctx)
+		if err != nil {
+			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+		}
+		defer snapshot.Close()
+		reader = snapshot
+	}
+
+	counts, err := reader.GetSourceGraphCounts(ctx, repoID)
 	if err != nil {
 		return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 	}
-	revision, err := sourceGraphRevision(ctx, s.store, repoID, counts)
+	revision, err := reader.SourceGraphDigest(ctx, repoID)
 	if err != nil {
 		return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 	}
@@ -195,18 +261,15 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 
 	switch mode {
 	case "snapshot":
-		if req.Cursor != "" || req.Limit != 0 || req.Kind != "" || req.Query != "" || req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
-			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "snapshot mode does not accept page or filter arguments"}
-		}
 		if !sourceGraphSnapshotFits(counts) {
 			result.State = "too_large"
 			return result, nil
 		}
-		nodes, err := s.store.ListSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID})
+		nodes, err := reader.ListSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID})
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
-		edges, err := s.store.ListSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID})
+		edges, err := reader.ListSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID})
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
@@ -222,40 +285,38 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		}
 		return result, nil
 	case "summary":
-		if req.Cursor != "" || req.Limit != 0 || req.Kind != "" || req.Query != "" || req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
-			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "summary mode does not accept page or filter arguments"}
-		}
 		result.State = "ready"
 		return result, nil
 	case "nodes":
-		if req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
-			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "node pages accept only node filters"}
-		}
 		limit, err := sourceGraphLimit(req.Limit, DefaultSourceGraphNodeLimit, MaxSourceGraphNodeLimit, "limit")
 		if err != nil {
 			return SourceGraphResult{}, err
 		}
+		fingerprint := sourceGraphQueryFingerprint(repoID, mode, req)
 		offset := 0
 		if req.Cursor != "" {
-			offset, err = decodeSourceGraphCursor(req.Cursor, revision)
+			offset, err = decodeSourceGraphCursor(req.Cursor, revision, fingerprint)
 			if err != nil {
 				return SourceGraphResult{}, err
 			}
 		}
 		filter := cache.SourceGraphNodeFilter{RepoID: repoID, Kind: req.Kind, Query: strings.TrimSpace(req.Query), Limit: limit + 1, Offset: offset}
-		nodes, err := s.store.ListSourceGraphNodes(ctx, filter)
+		nodes, err := reader.ListSourceGraphNodes(ctx, filter)
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
-		matched, err := s.store.CountSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID, Kind: req.Kind, Query: filter.Query})
+		matched, err := reader.CountSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID, Kind: req.Kind, Query: filter.Query})
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+		}
+		if req.Cursor != "" && offset >= matched {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor offset is outside the current graph page range"}
 		}
 		result.Limit = limit
 		result.Matched = matched
 		if len(nodes) > limit {
 			nodes = nodes[:limit]
-			result.NextCursor = encodeSourceGraphCursor(revision, offset+limit)
+			result.NextCursor = encodeSourceGraphCursor(revision, offset+limit, fingerprint)
 			result.State = "partial"
 		} else if len(nodes) == 0 {
 			result.State = "empty"
@@ -265,34 +326,35 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		result.Nodes = nodes
 		return result, nil
 	case "edges":
-		if req.Kind != "" || req.Query != "" {
-			return SourceGraphResult{}, ErrInvalidQuery{Field: "mode", Message: "edge pages accept only edge filters"}
-		}
 		limit, err := sourceGraphLimit(req.Limit, DefaultSourceGraphEdgeLimit, MaxSourceGraphEdgeLimit, "limit")
 		if err != nil {
 			return SourceGraphResult{}, err
 		}
+		fingerprint := sourceGraphQueryFingerprint(repoID, mode, req)
 		offset := 0
 		if req.Cursor != "" {
-			offset, err = decodeSourceGraphCursor(req.Cursor, revision)
+			offset, err = decodeSourceGraphCursor(req.Cursor, revision, fingerprint)
 			if err != nil {
 				return SourceGraphResult{}, err
 			}
 		}
 		filter := cache.SourceGraphEdgeFilter{RepoID: repoID, EdgeType: req.EdgeType, Origin: req.Origin, SourceKind: req.SourceKind, SourceID: req.SourceID, TargetID: req.TargetID, Limit: limit + 1, Offset: offset}
-		edges, err := s.store.ListSourceGraphEdges(ctx, filter)
+		edges, err := reader.ListSourceGraphEdges(ctx, filter)
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
-		matched, err := s.store.CountSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID, EdgeType: req.EdgeType, Origin: req.Origin, SourceKind: req.SourceKind, SourceID: req.SourceID, TargetID: req.TargetID})
+		matched, err := reader.CountSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID, EdgeType: req.EdgeType, Origin: req.Origin, SourceKind: req.SourceKind, SourceID: req.SourceID, TargetID: req.TargetID})
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+		}
+		if req.Cursor != "" && offset >= matched {
+			return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor offset is outside the current graph page range"}
 		}
 		result.Limit = limit
 		result.Matched = matched
 		if len(edges) > limit {
 			edges = edges[:limit]
-			result.NextCursor = encodeSourceGraphCursor(revision, offset+limit)
+			result.NextCursor = encodeSourceGraphCursor(revision, offset+limit, fingerprint)
 			result.State = "partial"
 		} else if len(edges) == 0 {
 			result.State = "empty"

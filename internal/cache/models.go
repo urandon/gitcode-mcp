@@ -47,6 +47,7 @@ type Store interface {
 	ListBacklinkSummaries(context.Context, string, string, int, int) ([]Source, error)
 	ListIncomingRelationships(context.Context, RelationshipQuery) (RelationshipPage, error)
 	GetSourceGraphCounts(context.Context, string) (SourceGraphCounts, error)
+	SourceGraphDigest(context.Context, string) (string, error)
 	ListSourceGraphNodes(context.Context, SourceGraphNodeFilter) ([]SourceGraphNode, error)
 	CountSourceGraphNodes(context.Context, SourceGraphNodeFilter) (int, error)
 	ListSourceGraphEdges(context.Context, SourceGraphEdgeFilter) ([]SourceGraphEdge, error)

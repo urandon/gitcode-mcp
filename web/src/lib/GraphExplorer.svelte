@@ -97,8 +97,6 @@
   const LAYER_ORDER = ['mention', 'parent', 'milestone'];
   const PAGED_NODE_LIMIT = 2000;
   const PAGED_EDGE_LIMIT = 5000;
-  const MAX_VIEWER_NODES = 50000;
-  const MAX_VIEWER_EDGES = 120000;
 
   let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
 
@@ -133,6 +131,7 @@
   let drawQueued = false;
   let loadSequence = 0;
   let loadKey = '';
+  let activeRequest: AbortController | undefined;
   let destroyed = false;
 
   const numberFormat = new Intl.NumberFormat();
@@ -199,6 +198,7 @@
       if (!layers[incident.edge.edge_type] || incident.otherId === selectedNode.id) continue;
       const other = byId.get(incident.otherId);
       if (!other) continue;
+      if (kindFilter && other.kind !== kindFilter) continue;
       let group = groups.get(other.id);
       if (!group) groups.set(other.id, group = { node: other, relations: new Set<string>() });
       group.relations.add(relationLabel(incident.edge, incident.direction));
@@ -222,11 +222,12 @@
     return payload?.counts.edges_by_type.find((facet) => facet.name === layer)?.count ?? 0;
   }
 
-  async function queryGraph(body: Record<string, unknown>): Promise<GraphPayload> {
+  async function queryGraph(body: Record<string, unknown>, signal?: AbortSignal): Promise<GraphPayload> {
     const response = await fetch('/api/admin/v1/graph/query', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
       body: JSON.stringify({ cache_ref: cacheRef, repo_id: repoId, ...body }),
+      signal,
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -316,6 +317,9 @@
   }
 
   async function loadGraph(sequence: number, attempt = 0): Promise<void> {
+    activeRequest?.abort();
+    const controller = new AbortController();
+    activeRequest = controller;
     phase = 'loading';
     loadError = '';
     progress = 'Reading the bounded graph snapshot…';
@@ -334,13 +338,10 @@
     keyCandidate = -1;
     layers = { ...DEFAULT_LAYERS };
     try {
-      let result = await queryGraph({ mode: 'snapshot' });
+      let result = await queryGraph({ mode: 'snapshot' }, controller.signal);
       if (sequence !== loadSequence) return;
       let pageCount = 0;
       if (result.state === 'too_large') {
-        if (result.counts.nodes > MAX_VIEWER_NODES || result.counts.edges > MAX_VIEWER_EDGES) {
-          throw new Error(`This graph has ${num(result.counts.nodes)} nodes and ${num(result.counts.edges)} typed edges. The interactive viewer loads at most ${num(MAX_VIEWER_NODES)} nodes / ${num(MAX_VIEWER_EDGES)} edges through bounded pages.`);
-        }
         phase = 'paging';
         progress = 'The snapshot exceeds 10,000 nodes / 25,000 edges; loading bounded pages…';
         const nodes: GraphNode[] = [];
@@ -348,7 +349,7 @@
         const seen = new Set<string>();
         let cursor = '';
         for (;;) {
-          const page = await queryGraph({ mode: 'nodes', limit: PAGED_NODE_LIMIT, cursor });
+          const page = await queryGraph({ mode: 'nodes', limit: PAGED_NODE_LIMIT, cursor }, controller.signal);
           if (sequence !== loadSequence) return;
           if (page.revision !== result.revision) throw new Error('The cached graph changed while pages were loading. Reload to get a new revision.');
           nodes.push(...(page.nodes ?? []));
@@ -362,7 +363,7 @@
         seen.clear();
         cursor = '';
         for (;;) {
-          const page = await queryGraph({ mode: 'edges', limit: PAGED_EDGE_LIMIT, cursor });
+          const page = await queryGraph({ mode: 'edges', limit: PAGED_EDGE_LIMIT, cursor }, controller.signal);
           if (sequence !== loadSequence) return;
           if (page.revision !== result.revision) throw new Error('The cached graph changed while pages were loading. Reload to get a new revision.');
           edges.push(...(page.edges ?? []));
@@ -505,6 +506,11 @@
       searchText = '';
       event.preventDefault();
     }
+  }
+
+  function resetKeyCandidate(): void {
+    keyCandidate = -1;
+    hoveredId = null;
   }
 
   function onCanvasKeyDown(event: KeyboardEvent): void {
@@ -764,6 +770,8 @@
     resizeCanvas();
     return () => {
       destroyed = true;
+      loadSequence += 1;
+      activeRequest?.abort();
       window.removeEventListener('keydown', onKey);
       observer.disconnect();
       themeObserver.disconnect();
@@ -855,13 +863,13 @@
         <div class="graph-layer-list">
           {#each layerNames as layer}
             <label>
-              <input type="checkbox" bind:checked={layers[layer]} />
+              <input type="checkbox" bind:checked={layers[layer]} onchange={resetKeyCandidate} />
               <span>{layer}</span><small>{num(layerCount(layer))}</small>
             </label>
           {/each}
         </div>
         <label class="graph-kind-filter" for="graph-kind">Node kind
-          <select id="graph-kind" bind:value={kindFilter}>
+          <select id="graph-kind" bind:value={kindFilter} onchange={resetKeyCandidate}>
             <option value="">All kinds</option>
             {#each kindOptions as option}<option value={option.name}>{kindLabel(option.name)} ({num(option.count)})</option>{/each}
           </select>

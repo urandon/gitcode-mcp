@@ -2,7 +2,11 @@ package cache
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"hash"
 	"strings"
 )
 
@@ -63,14 +67,25 @@ type SourceGraphEdgeFilter struct {
 	Offset     int
 }
 
+type sourceGraphQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // sourceGraphEdgesCTE canonicalizes stored links and extracted mentions into
 // one deduplicated edge stream. Stored links retain their native link kind as
-// the edge type; reserved names must not impersonate mention evidence.
-const sourceGraphEdgesCTE = `WITH graph_edges(source_id, target_id, source_kind, edge_type, origin) AS (
-	SELECT DISTINCT l.source_id, l.target_id, s.kind, lower(trim(l.kind)), 'stored_link'
+// the edge type; reserved names must not impersonate mention evidence. Older
+// compatible caches have no mention projection yet; their stored structural
+// links remain readable and mention coverage is reported as unavailable.
+func sourceGraphEdgesCTE(includeMentions bool) string {
+	stored := `SELECT DISTINCT l.source_id, l.target_id, s.kind, lower(trim(l.kind)), 'stored_link'
 	FROM links l
 	JOIN sources s ON s.repo_id = l.repo_id AND s.id = l.source_id
-	WHERE l.repo_id = ? AND lower(trim(l.kind)) NOT IN ('', 'mention', 'provider_relation')
+	WHERE l.repo_id = ? AND lower(trim(l.kind)) NOT IN ('', 'mention', 'provider_relation')`
+	if !includeMentions {
+		return `WITH graph_edges(source_id, target_id, source_kind, edge_type, origin) AS (` + stored + `)`
+	}
+	return `WITH graph_edges(source_id, target_id, source_kind, edge_type, origin) AS (` + stored + `
 	UNION ALL
 	SELECT DISTINCT r.source_id, r.target_id, s.kind, 'mention', 'extracted_text'
 	FROM resolved_source_mentions r
@@ -78,6 +93,26 @@ const sourceGraphEdgesCTE = `WITH graph_edges(source_id, target_id, source_kind,
 	WHERE r.repo_id = ? AND r.target_id IS NOT NULL
 	  AND s.kind IN ('issue', 'issue_comment', 'pull_request', 'pr_comment')
 )`
+}
+
+func sourceGraphEdgeArgs(repoID string, includeMentions bool) []any {
+	if includeMentions {
+		return []any{repoID, repoID}
+	}
+	return []any{repoID}
+}
+
+func sourceGraphMentionsAvailable(ctx context.Context, q sourceGraphQuerier) (bool, error) {
+	var version int
+	err := q.QueryRowContext(ctx, `SELECT version FROM schema_version LIMIT 1`).Scan(&version)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return version >= mentionProjectionSchemaVersion, nil
+}
 
 func sourceGraphFilters(filter SourceGraphEdgeFilter) (string, []any) {
 	clauses := []string{"1 = 1"}
@@ -119,14 +154,14 @@ func sourceGraphNodeFilters(filter SourceGraphNodeFilter) (string, []any) {
 	return strings.Join(clauses, " AND "), args
 }
 
-func (s *SQLiteStore) ListSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) ([]SourceGraphNode, error) {
+func listSourceGraphNodes(ctx context.Context, q sourceGraphQuerier, filter SourceGraphNodeFilter) ([]SourceGraphNode, error) {
 	where, args := sourceGraphNodeFilters(filter)
 	query := `SELECT id, kind, title, status, path FROM sources WHERE ` + where + ` ORDER BY id`
 	if filter.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, filter.Limit, filter.Offset)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,25 +177,37 @@ func (s *SQLiteStore) ListSourceGraphNodes(ctx context.Context, filter SourceGra
 	return nodes, rows.Err()
 }
 
-func (s *SQLiteStore) CountSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) (int, error) {
+func (s *SQLiteStore) ListSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) ([]SourceGraphNode, error) {
+	return listSourceGraphNodes(ctx, s.db, filter)
+}
+
+func countSourceGraphNodes(ctx context.Context, q sourceGraphQuerier, filter SourceGraphNodeFilter) (int, error) {
 	where, args := sourceGraphNodeFilters(filter)
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sources WHERE `+where, args...).Scan(&count); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sources WHERE `+where, args...).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
 }
 
-func (s *SQLiteStore) ListSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) ([]SourceGraphEdge, error) {
+func (s *SQLiteStore) CountSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) (int, error) {
+	return countSourceGraphNodes(ctx, s.db, filter)
+}
+
+func listSourceGraphEdges(ctx context.Context, q sourceGraphQuerier, filter SourceGraphEdgeFilter) ([]SourceGraphEdge, error) {
+	includeMentions, err := sourceGraphMentionsAvailable(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	where, args := sourceGraphFilters(filter)
-	query := sourceGraphEdgesCTE + ` SELECT source_id, target_id, source_kind, edge_type, origin FROM graph_edges WHERE ` + where +
+	query := sourceGraphEdgesCTE(includeMentions) + ` SELECT source_id, target_id, source_kind, edge_type, origin FROM graph_edges WHERE ` + where +
 		` ORDER BY source_id, target_id, edge_type, origin`
-	args = append([]any{filter.RepoID, filter.RepoID}, args...)
+	args = append(sourceGraphEdgeArgs(filter.RepoID, includeMentions), args...)
 	if filter.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, filter.Limit, filter.Offset)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,18 +223,30 @@ func (s *SQLiteStore) ListSourceGraphEdges(ctx context.Context, filter SourceGra
 	return edges, rows.Err()
 }
 
-func (s *SQLiteStore) CountSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) (int, error) {
+func (s *SQLiteStore) ListSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) ([]SourceGraphEdge, error) {
+	return listSourceGraphEdges(ctx, s.db, filter)
+}
+
+func countSourceGraphEdges(ctx context.Context, q sourceGraphQuerier, filter SourceGraphEdgeFilter) (int, error) {
+	includeMentions, err := sourceGraphMentionsAvailable(ctx, q)
+	if err != nil {
+		return 0, err
+	}
 	where, args := sourceGraphFilters(filter)
 	var count int
-	query := sourceGraphEdgesCTE + ` SELECT count(*) FROM graph_edges WHERE ` + where
-	args = append([]any{filter.RepoID, filter.RepoID}, args...)
-	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+	query := sourceGraphEdgesCTE(includeMentions) + ` SELECT count(*) FROM graph_edges WHERE ` + where
+	args = append(sourceGraphEdgeArgs(filter.RepoID, includeMentions), args...)
+	if err := q.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
 }
 
-func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (SourceGraphCounts, error) {
+func (s *SQLiteStore) CountSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) (int, error) {
+	return countSourceGraphEdges(ctx, s.db, filter)
+}
+
+func getSourceGraphCounts(ctx context.Context, q sourceGraphQuerier, repoID string) (SourceGraphCounts, error) {
 	out := SourceGraphCounts{
 		NodesByKind:     []SourceGraphFacet{},
 		EdgesByType:     []SourceGraphFacet{},
@@ -195,7 +254,11 @@ func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (
 		MentionBackfill: "not_applicable",
 	}
 
-	kindRows, err := s.db.QueryContext(ctx, `SELECT kind, count(*) FROM sources WHERE repo_id = ? GROUP BY kind ORDER BY kind`, repoID)
+	includeMentions, err := sourceGraphMentionsAvailable(ctx, q)
+	if err != nil {
+		return SourceGraphCounts{}, err
+	}
+	kindRows, err := q.QueryContext(ctx, `SELECT kind, count(*) FROM sources WHERE repo_id = ? GROUP BY kind ORDER BY kind`, repoID)
 	if err != nil {
 		return SourceGraphCounts{}, err
 	}
@@ -216,7 +279,7 @@ func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (
 		return SourceGraphCounts{}, err
 	}
 
-	typeRow, err := s.db.QueryContext(ctx, sourceGraphEdgesCTE+` SELECT edge_type, origin, count(*) FROM graph_edges GROUP BY edge_type, origin ORDER BY edge_type, origin`, repoID, repoID)
+	typeRow, err := q.QueryContext(ctx, sourceGraphEdgesCTE(includeMentions)+` SELECT edge_type, origin, count(*), sum(CASE WHEN source_id = target_id AND edge_type = 'mention' AND origin = 'extracted_text' THEN 1 ELSE 0 END) FROM graph_edges GROUP BY edge_type, origin ORDER BY edge_type, origin`, sourceGraphEdgeArgs(repoID, includeMentions)...)
 	if err != nil {
 		return SourceGraphCounts{}, err
 	}
@@ -224,12 +287,13 @@ func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (
 	origins := map[string]int{}
 	for typeRow.Next() {
 		var edgeType, origin string
-		var count int
-		if err := typeRow.Scan(&edgeType, &origin, &count); err != nil {
+		var count, selfMentions int
+		if err := typeRow.Scan(&edgeType, &origin, &count, &selfMentions); err != nil {
 			typeRow.Close()
 			return SourceGraphCounts{}, err
 		}
 		out.Edges += count
+		out.SelfMentions += selfMentions
 		edgeTypes[edgeType] += count
 		origins[origin] += count
 	}
@@ -251,24 +315,28 @@ func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (
 	sortGraphFacets(out.EdgesByType)
 	sortGraphFacets(out.EdgesByOrigin)
 
-	if err := s.db.QueryRowContext(ctx, sourceGraphEdgesCTE+` SELECT count(*) FROM graph_edges WHERE source_id = target_id AND edge_type = 'mention' AND origin = 'extracted_text'`, repoID, repoID).Scan(&out.SelfMentions); err != nil {
-		return SourceGraphCounts{}, err
-	}
-
-	var complete bool
-	err = s.db.QueryRowContext(ctx, `SELECT complete, scanned, limited FROM source_mention_backfill WHERE repo_id = ?`, repoID).
-		Scan(&complete, &out.MentionBackfillScanned, &out.MentionBackfillLimited)
-	switch {
-	case err == sql.ErrNoRows:
-		out.MentionBackfill = "not_started"
-	case err != nil:
-		return SourceGraphCounts{}, err
-	case complete:
-		out.MentionBackfill = "complete"
-	default:
-		out.MentionBackfill = "in_progress"
+	if !includeMentions {
+		out.MentionBackfill = "schema_unavailable"
+	} else {
+		var complete bool
+		err = q.QueryRowContext(ctx, `SELECT complete, scanned, limited FROM source_mention_backfill WHERE repo_id = ?`, repoID).
+			Scan(&complete, &out.MentionBackfillScanned, &out.MentionBackfillLimited)
+		switch {
+		case err == sql.ErrNoRows:
+			out.MentionBackfill = "not_started"
+		case err != nil:
+			return SourceGraphCounts{}, err
+		case complete:
+			out.MentionBackfill = "complete"
+		default:
+			out.MentionBackfill = "in_progress"
+		}
 	}
 	return out, nil
+}
+
+func (s *SQLiteStore) GetSourceGraphCounts(ctx context.Context, repoID string) (SourceGraphCounts, error) {
+	return getSourceGraphCounts(ctx, s.db, repoID)
 }
 
 func sortGraphFacets(facets []SourceGraphFacet) {
@@ -277,4 +345,145 @@ func sortGraphFacets(facets []SourceGraphFacet) {
 			facets[j], facets[j-1] = facets[j-1], facets[j]
 		}
 	}
+}
+
+func hashSourceGraphFields(digest hash.Hash, fields ...string) {
+	var size [8]byte
+	for _, field := range fields {
+		binary.LittleEndian.PutUint64(size[:], uint64(len(field)))
+		_, _ = digest.Write(size[:])
+		_, _ = digest.Write([]byte(field))
+	}
+}
+
+// SourceGraphDigest hashes every graph-visible node field, canonical typed
+// edge, and mention-backfill coverage value. A read transaction holds the
+// same SQLite snapshot as the counts and rows that accompany this revision.
+func sourceGraphDigest(ctx context.Context, q sourceGraphQuerier, repoID string) (string, error) {
+	digest := sha256.New()
+	includeMentions, err := sourceGraphMentionsAvailable(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	nodes, err := q.QueryContext(ctx, `SELECT id, kind, title, status, path FROM sources WHERE repo_id = ? ORDER BY id`, repoID)
+	if err != nil {
+		return "", err
+	}
+	for nodes.Next() {
+		var id, kind, title, status, path string
+		if err := nodes.Scan(&id, &kind, &title, &status, &path); err != nil {
+			nodes.Close()
+			return "", err
+		}
+		hashSourceGraphFields(digest, "node", id, kind, title, status, path)
+	}
+	if err := nodes.Err(); err != nil {
+		nodes.Close()
+		return "", err
+	}
+	if err := nodes.Close(); err != nil {
+		return "", err
+	}
+	edges, err := q.QueryContext(ctx, sourceGraphEdgesCTE(includeMentions)+`
+		SELECT source_id, target_id, source_kind, edge_type, origin
+		FROM graph_edges ORDER BY source_id, target_id, edge_type, origin`,
+		sourceGraphEdgeArgs(repoID, includeMentions)...)
+	if err != nil {
+		return "", err
+	}
+	for edges.Next() {
+		var sourceID, targetID, sourceKind, edgeType, origin string
+		if err := edges.Scan(&sourceID, &targetID, &sourceKind, &edgeType, &origin); err != nil {
+			edges.Close()
+			return "", err
+		}
+		hashSourceGraphFields(digest, "edge", sourceID, targetID, sourceKind, edgeType, origin)
+	}
+	if err := edges.Err(); err != nil {
+		edges.Close()
+		return "", err
+	}
+	if err := edges.Close(); err != nil {
+		return "", err
+	}
+	if !includeMentions {
+		hashSourceGraphFields(digest, "coverage", "schema_unavailable")
+	} else {
+		var complete, scanned, limited int
+		err := q.QueryRowContext(ctx, `SELECT complete, scanned, limited FROM source_mention_backfill WHERE repo_id = ?`, repoID).
+			Scan(&complete, &scanned, &limited)
+		switch {
+		case err == sql.ErrNoRows:
+			hashSourceGraphFields(digest, "coverage", "not_started")
+		case err != nil:
+			return "", err
+		default:
+			hashSourceGraphFields(digest, "coverage", "backfill",
+				string(rune('0'+complete)), intString(scanned), intString(limited))
+		}
+	}
+	return "g1-" + hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func intString(value int) string {
+	if value == 0 {
+		return "0"
+	}
+	var digits [24]byte
+	index := len(digits)
+	for value > 0 {
+		index--
+		digits[index] = byte('0' + value%10)
+		value /= 10
+	}
+	return string(digits[index:])
+}
+
+// SourceGraphRead keeps all graph counts, rows, coverage, and digest reads on
+// one SQLite read transaction so a page never mixes two cache revisions.
+type SourceGraphRead struct {
+	tx *sql.Tx
+}
+
+func (s *SQLiteStore) BeginSourceGraphRead(ctx context.Context) (*SourceGraphRead, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return &SourceGraphRead{tx: tx}, nil
+}
+
+func (r *SourceGraphRead) Close() error {
+	if r == nil || r.tx == nil {
+		return nil
+	}
+	return r.tx.Rollback()
+}
+
+func (r *SourceGraphRead) GetSourceGraphCounts(ctx context.Context, repoID string) (SourceGraphCounts, error) {
+	return getSourceGraphCounts(ctx, r.tx, repoID)
+}
+
+func (r *SourceGraphRead) ListSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) ([]SourceGraphNode, error) {
+	return listSourceGraphNodes(ctx, r.tx, filter)
+}
+
+func (r *SourceGraphRead) CountSourceGraphNodes(ctx context.Context, filter SourceGraphNodeFilter) (int, error) {
+	return countSourceGraphNodes(ctx, r.tx, filter)
+}
+
+func (r *SourceGraphRead) ListSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) ([]SourceGraphEdge, error) {
+	return listSourceGraphEdges(ctx, r.tx, filter)
+}
+
+func (r *SourceGraphRead) CountSourceGraphEdges(ctx context.Context, filter SourceGraphEdgeFilter) (int, error) {
+	return countSourceGraphEdges(ctx, r.tx, filter)
+}
+
+func (r *SourceGraphRead) SourceGraphDigest(ctx context.Context, repoID string) (string, error) {
+	return sourceGraphDigest(ctx, r.tx, repoID)
+}
+
+func (s *SQLiteStore) SourceGraphDigest(ctx context.Context, repoID string) (string, error) {
+	return sourceGraphDigest(ctx, s.db, repoID)
 }

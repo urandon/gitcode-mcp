@@ -277,9 +277,14 @@ The graph endpoint is `POST /api/admin/v1/graph/query` over the shared
 CSRF-bound read over one managed cache; it never opens a provider client,
 loads source bodies, or mutates cache state. Its response carries a snapshot
 revision, explicit limits, counts by node kind / edge type / origin, mention
-backfill coverage, and self-mention count. A cursor is tied to the revision;
-when the cache changes, continuation is rejected and the view must restart
-from a fresh snapshot. The graph view is capability-gated by the existing
+backfill coverage, and self-mention count. The revision is a content-derived
+digest of graph-visible node metadata, canonical typed edges, and mention
+coverage; counts, rows, digest, and continuation checks share one read
+transaction. A cursor is tied to that revision and to its mode/filter
+fingerprint; when either changes, continuation is rejected and the view must
+restart from a fresh snapshot. Compatible caches that predate the mention
+projection remain readable for stored structural links and report
+`schema_unavailable` mention coverage. The graph view is capability-gated by the existing
 `source_relationships` grant and is bounded to 2,000 node or 5,000 edge rows per
 request (defaults 500 and 1,000). A 10,000-node / 25,000-edge convenience
 snapshot avoids turning a normal open into a page walk; larger graphs receive a

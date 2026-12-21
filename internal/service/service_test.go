@@ -6872,6 +6872,9 @@ func (f *brokenStore) ListIncomingRelationships(context.Context, cache.Relations
 func (f *brokenStore) GetSourceGraphCounts(context.Context, string) (cache.SourceGraphCounts, error) {
 	return cache.SourceGraphCounts{}, nil
 }
+func (f *brokenStore) SourceGraphDigest(context.Context, string) (string, error) {
+	return "broken", nil
+}
 func (f *brokenStore) ListSourceGraphNodes(context.Context, cache.SourceGraphNodeFilter) ([]cache.SourceGraphNode, error) {
 	return nil, nil
 }

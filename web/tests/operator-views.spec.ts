@@ -1639,6 +1639,9 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await page.getByRole('button', { name: 'Exit neighborhood' }).click();
   await page.getByLabel('Node kind').selectOption('issue');
   await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
+  const detail = page.getByRole('complementary', { name: 'Entity detail' });
+  await expect(detail.getByRole('button', { name: /Select neighbor ISSUE-43/ })).toBeVisible();
+  await expect(detail.getByRole('button', { name: /Select neighbor ISSUECOMMENT-42-1/ })).toHaveCount(0);
   await page.getByRole('checkbox', { name: /mention/ }).uncheck();
   await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 0 edges visible');
   await page.getByRole('button', { name: 'Reset filters and view' }).click();
@@ -1703,4 +1706,32 @@ test('graph explorer keeps a typed graph fetch failure visible and retryable', a
   await expect(page.getByRole('alert')).toContainText('The trusted instance policy denies this operation.');
   await page.getByRole('button', { name: 'Retry graph read' }).click();
   await expect.poll(() => attempts).toBe(2);
+});
+
+test('graph explorer aborts a pending bounded-page walk after leaving the tab', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    graphCalls.push(body);
+    if (body.mode === 'snapshot') {
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload('too_large'), body)) });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload('too_large'), body)) });
+    } catch {
+      // The page aborted this in-flight page request after leaving the graph tab.
+    }
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-state')).toContainText('Continuing by bounded pages');
+  await expect.poll(() => graphCalls.map((call) => call.mode)).toEqual(['snapshot', 'nodes']);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await expect(page.getByRole('heading', { name: 'Repository activity' })).toBeVisible();
+  await page.waitForTimeout(450);
+  expect(graphCalls).toHaveLength(2);
 });
