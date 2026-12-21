@@ -289,6 +289,11 @@ projection remain readable for stored structural links and report
 request (defaults 500 and 1,000). A 10,000-node / 25,000-edge convenience
 snapshot avoids turning a normal open into a page walk; larger graphs receive a
 typed `too_large` state and continue through the bounded pages.
+Page limits bound the returned rows, not the scan cost of the offset model:
+revision/digest verification and counting currently traverse the graph once per
+page to guarantee that no two cache revisions are mixed. A persisted graph
+revision summary is a possible follow-up if that local-daemon cost becomes a
+measured problem; correctness is not relaxed to optimize it.
 
 ## Themes
 

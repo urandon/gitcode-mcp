@@ -184,6 +184,10 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 	if mode == "" {
 		mode = "snapshot"
 	}
+	queryFingerprint := ""
+	if mode == "nodes" || mode == "edges" {
+		queryFingerprint = sourceGraphQueryFingerprint(repoID, mode, req)
+	}
 	switch mode {
 	case "snapshot":
 		if req.Cursor != "" || req.Limit != 0 || req.Kind != "" || req.Query != "" || req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
@@ -201,8 +205,12 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 			return SourceGraphResult{}, err
 		}
 		if req.Cursor != "" {
-			if _, err := parseSourceGraphCursor(req.Cursor); err != nil {
+			cursor, err := parseSourceGraphCursor(req.Cursor)
+			if err != nil {
 				return SourceGraphResult{}, err
+			}
+			if cursor.Query != queryFingerprint {
+				return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor does not match this graph mode or filter; restart from the first page"}
 			}
 		}
 	case "edges":
@@ -213,8 +221,12 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 			return SourceGraphResult{}, err
 		}
 		if req.Cursor != "" {
-			if _, err := parseSourceGraphCursor(req.Cursor); err != nil {
+			cursor, err := parseSourceGraphCursor(req.Cursor)
+			if err != nil {
 				return SourceGraphResult{}, err
+			}
+			if cursor.Query != queryFingerprint {
+				return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor does not match this graph mode or filter; restart from the first page"}
 			}
 		}
 	default:
@@ -292,7 +304,7 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		if err != nil {
 			return SourceGraphResult{}, err
 		}
-		fingerprint := sourceGraphQueryFingerprint(repoID, mode, req)
+		fingerprint := queryFingerprint
 		offset := 0
 		if req.Cursor != "" {
 			offset, err = decodeSourceGraphCursor(req.Cursor, revision, fingerprint)
@@ -333,7 +345,7 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		if err != nil {
 			return SourceGraphResult{}, err
 		}
-		fingerprint := sourceGraphQueryFingerprint(repoID, mode, req)
+		fingerprint := queryFingerprint
 		offset := 0
 		if req.Cursor != "" {
 			offset, err = decodeSourceGraphCursor(req.Cursor, revision, fingerprint)
