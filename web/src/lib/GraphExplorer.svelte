@@ -466,6 +466,7 @@
 
   function setScope(next: 'core' | 'all' | 'ego'): void {
     scope = next;
+    hoveredId = null;
     keyCandidate = -1;
     if (next === 'core' && selectedNode && !CORE_KINDS.has(selectedNode.kind)) selectedId = null;
     void tick().then(fitView);
@@ -695,29 +696,25 @@
     }
     context.restore();
 
-    const labelCandidates: DrawNode[] = [];
-    if (selectedNode) labelCandidates.push(selectedNode);
-    if (hoveredNode && hoveredNode.id !== selectedNode?.id) labelCandidates.push(hoveredNode);
-    for (const node of rankedVisible) {
-      if (!labelCandidates.some((candidate) => candidate.id === node.id)) labelCandidates.push(node);
-    }
     context.save();
     context.font = '600 11px Inter, system-ui, -apple-system, sans-serif';
     context.textBaseline = 'top';
     context.lineJoin = 'round';
     const placed: Array<{ x: number; y: number; right: number; bottom: number }> = [];
+    const attempted = new Set<string>();
     let drawn = 0;
-    for (const node of labelCandidates) {
-      if (drawn >= labelLimit) break;
+    const placeLabel = (node: DrawNode): void => {
+      if (drawn >= labelLimit || attempted.has(node.id) || !visibleNodeIds.has(node.id)) return;
+      attempted.add(node.id);
       const screenX = transform.applyX(node.x);
       const screenY = transform.applyY(node.y);
-      if (screenX < 0 || screenX > width || screenY < 0 || screenY > height) continue;
+      if (screenX < 0 || screenX > width || screenY < 0 || screenY > height) return;
       const text = node.kind === 'milestone' ? node.title || node.id : node.id;
       const textWidth = context.measureText(text).width;
       const x = screenX + Math.max(4, screenRadius(node, k) * k + 4);
       const y = screenY - 6;
-      if (x < 4 || x + textWidth > width - 4 || y < 2 || y + 15 > height - 2) continue;
-      if (placed.some((box) => !(x + textWidth <= box.x || x >= box.right || y + 15 <= box.y || y >= box.bottom))) continue;
+      if (x < 4 || x + textWidth > width - 4 || y < 2 || y + 15 > height - 2) return;
+      if (placed.some((box) => !(x + textWidth <= box.x || x >= box.right || y + 15 <= box.y || y >= box.bottom))) return;
       placed.push({ x, y, right: x + textWidth, bottom: y + 15 });
       drawn += 1;
       context.strokeStyle = surfaceColor;
@@ -725,6 +722,12 @@
       context.strokeText(text, x, y);
       context.fillStyle = textColor;
       context.fillText(text, x, y);
+    };
+    if (selectedNode) placeLabel(selectedNode);
+    if (hoveredNode) placeLabel(hoveredNode);
+    for (const node of rankedVisible) {
+      if (drawn >= labelLimit) break;
+      placeLabel(node);
     }
     context.restore();
     if (labelsShown !== drawn) labelsShown = drawn;

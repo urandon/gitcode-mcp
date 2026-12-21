@@ -1656,6 +1656,14 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
 
   const canvas = page.locator('canvas.graph-canvas');
   const box = await canvas.boundingBox();
+  await page.evaluate(([x, y]) => {
+    document.querySelector('canvas.graph-canvas')!.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: -500, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
+    }));
+  }, [box!.x + 2, box!.y + 2]);
+  await expect(page.locator('.graph-view-controls output')).toHaveText('0 / 1');
+  await page.getByRole('button', { name: 'Fit graph to view' }).click();
+  await expect(page.locator('.graph-view-controls output')).toHaveText('1 / 1');
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   const beforeWheel = await zoomReadout.textContent();
   await page.mouse.wheel(0, -120);
