@@ -1650,6 +1650,9 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 0 edges visible');
   await page.getByRole('button', { name: 'Reset filters and view' }).click();
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  const labelLimitInput = page.getByLabel('Maximum labels placed inside the current viewport');
+  await labelLimitInput.fill('1');
+  await expect(page.locator('.graph-view-controls output')).toHaveText('1 / 1');
 
   const canvas = page.locator('canvas.graph-canvas');
   const box = await canvas.boundingBox();

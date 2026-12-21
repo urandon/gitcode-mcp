@@ -116,6 +116,7 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelLimit = $state(14);
+  let labelsShown = $state(0);
   let neighborLimit = $state(40);
   let liveMessage = $state('');
   let zoomPercent = $state(100);
@@ -694,17 +695,31 @@
     }
     context.restore();
 
-    const labels = rankedVisible.slice(0, labelLimit);
-    if (selectedNode && !labels.some((node) => node.id === selectedNode.id)) labels.push(selectedNode);
+    const labelCandidates: DrawNode[] = [];
+    if (selectedNode) labelCandidates.push(selectedNode);
+    if (hoveredNode && hoveredNode.id !== selectedNode?.id) labelCandidates.push(hoveredNode);
+    for (const node of rankedVisible) {
+      if (!labelCandidates.some((candidate) => candidate.id === node.id)) labelCandidates.push(node);
+    }
     context.save();
     context.font = '600 11px Inter, system-ui, -apple-system, sans-serif';
     context.textBaseline = 'top';
     context.lineJoin = 'round';
-    for (const node of labels) {
-      const x = transform.applyX(node.x) + Math.max(4, screenRadius(node, k) * k + 4);
-      const y = transform.applyY(node.y) - 6;
-      if (x < 4 || y < 2 || x > width - 100 || y > height - 18) continue;
+    const placed: Array<{ x: number; y: number; right: number; bottom: number }> = [];
+    let drawn = 0;
+    for (const node of labelCandidates) {
+      if (drawn >= labelLimit) break;
+      const screenX = transform.applyX(node.x);
+      const screenY = transform.applyY(node.y);
+      if (screenX < 0 || screenX > width || screenY < 0 || screenY > height) continue;
       const text = node.kind === 'milestone' ? node.title || node.id : node.id;
+      const textWidth = context.measureText(text).width;
+      const x = screenX + Math.max(4, screenRadius(node, k) * k + 4);
+      const y = screenY - 6;
+      if (x < 4 || x + textWidth > width - 4 || y < 2 || y + 15 > height - 2) continue;
+      if (placed.some((box) => !(x + textWidth <= box.x || x >= box.right || y + 15 <= box.y || y >= box.bottom))) continue;
+      placed.push({ x, y, right: x + textWidth, bottom: y + 15 });
+      drawn += 1;
       context.strokeStyle = surfaceColor;
       context.lineWidth = 3;
       context.strokeText(text, x, y);
@@ -712,6 +727,7 @@
       context.fillText(text, x, y);
     }
     context.restore();
+    if (labelsShown !== drawn) labelsShown = drawn;
   }
 
   function hitTest(clientX: number, clientY: number): DrawNode | null {
@@ -916,8 +932,10 @@
       </fieldset>
 
       <div class="graph-view-controls">
-        <label for="graph-label-limit">Labels <output>{labelLimit}</output></label>
-        <input id="graph-label-limit" type="range" min="0" max="30" step="1" bind:value={labelLimit} />
+        <label for="graph-label-limit">Labels in view <output for="graph-label-limit" aria-live="polite">{labelsShown} / {labelLimit}</output></label>
+        <input id="graph-label-limit" type="range" min="0" max="30" step="1" bind:value={labelLimit}
+          aria-label="Maximum labels placed inside the current viewport" />
+        <p class="helper">Only labels whose node is inside this viewport and which fit without overlap are drawn. Selected and hovered entities get priority, then highest-degree visible entities. Zoom or pan recalculates the selection.</p>
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
       </div>
     </div>
@@ -940,7 +958,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel or zoom buttons to zoom. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. Positions are a one-shot d3-force heuristic (link attraction, many-body repulsion, center/axis pull), not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
