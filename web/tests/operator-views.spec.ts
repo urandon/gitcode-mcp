@@ -1650,9 +1650,6 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 0 edges visible');
   await page.getByRole('button', { name: 'Reset filters and view' }).click();
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
-  const labelLimitInput = page.getByLabel('Maximum labels placed inside the current viewport');
-  await labelLimitInput.fill('1');
-  await expect(page.locator('.graph-view-controls output')).toHaveText('1 / 1');
 
   const canvas = page.locator('canvas.graph-canvas');
   const box = await canvas.boundingBox();
@@ -1661,9 +1658,9 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
       deltaY: -500, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
     }));
   }, [box!.x + 2, box!.y + 2]);
-  await expect(page.locator('.graph-view-controls output')).toHaveText('0 / 1');
+  await expect(page.locator('.graph-view-controls output')).toHaveText('0');
   await page.getByRole('button', { name: 'Fit graph to view' }).click();
-  await expect(page.locator('.graph-view-controls output')).toHaveText('1 / 1');
+  await expect.poll(async () => Number(await page.locator('.graph-view-controls output').textContent())).toBeGreaterThan(0);
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   const beforeWheel = await zoomReadout.textContent();
   await page.mouse.wheel(0, -120);

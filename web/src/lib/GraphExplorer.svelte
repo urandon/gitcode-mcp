@@ -97,6 +97,7 @@
   const LAYER_ORDER = ['mention', 'parent', 'milestone'];
   const PAGED_NODE_LIMIT = 2000;
   const PAGED_EDGE_LIMIT = 5000;
+  const LABEL_LIMIT = 14;
 
   let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
 
@@ -115,7 +116,6 @@
   let kindFilter = $state('');
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
-  let labelLimit = $state(14);
   let labelsShown = $state(0);
   let neighborLimit = $state(40);
   let liveMessage = $state('');
@@ -431,7 +431,6 @@
     void visibleEdges.length;
     void selectedId;
     void hoveredId;
-    void labelLimit;
     scheduleDraw();
   });
 
@@ -492,7 +491,6 @@
     scope = 'core';
     layers = Object.fromEntries(layerNames.map((name) => [name, true]));
     neighborLimit = 40;
-    labelLimit = 14;
     liveMessage = 'Graph filters reset.';
     void tick().then(fitView);
   }
@@ -704,7 +702,7 @@
     const attempted = new Set<string>();
     let drawn = 0;
     const placeLabel = (node: DrawNode): void => {
-      if (drawn >= labelLimit || attempted.has(node.id) || !visibleNodeIds.has(node.id)) return;
+      if (drawn >= LABEL_LIMIT || attempted.has(node.id) || !visibleNodeIds.has(node.id)) return;
       attempted.add(node.id);
       const screenX = transform.applyX(node.x);
       const screenY = transform.applyY(node.y);
@@ -726,7 +724,7 @@
     if (selectedNode) placeLabel(selectedNode);
     if (hoveredNode) placeLabel(hoveredNode);
     for (const node of rankedVisible) {
-      if (drawn >= labelLimit) break;
+      if (drawn >= LABEL_LIMIT) break;
       placeLabel(node);
     }
     context.restore();
@@ -935,10 +933,8 @@
       </fieldset>
 
       <div class="graph-view-controls">
-        <label for="graph-label-limit">Labels in view <output for="graph-label-limit" aria-live="polite">{labelsShown} / {labelLimit}</output></label>
-        <input id="graph-label-limit" type="range" min="0" max="30" step="1" bind:value={labelLimit}
-          aria-label="Maximum labels placed inside the current viewport" />
-        <p class="helper">Only labels whose node is inside this viewport and which fit without overlap are drawn. Selected and hovered entities get priority, then highest-degree visible entities. Zoom or pan recalculates the selection.</p>
+        <span class="graph-label-summary">Labels in view <output aria-live="polite">{labelsShown}</output></span>
+        <p class="helper">Automatic: up to {LABEL_LIMIT} non-overlapping labels inside this viewport. Selected and hovered entities get priority, then highest-degree visible entities. Zoom or pan recalculates the selection.</p>
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
       </div>
     </div>
@@ -1068,9 +1064,8 @@
   .graph-kind-filter { display: grid; gap: 5px; margin-top: 8px; }
   .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }
-  .graph-view-controls label { display: flex; justify-content: space-between; }
+  .graph-label-summary { display: flex; justify-content: space-between; gap: 8px; color: var(--text); font-size: 11px; font-weight: 650; }
   .graph-view-controls output { color: var(--muted); font: 11px ui-monospace, monospace; }
-  .graph-view-controls input { width: 100%; accent-color: var(--accent); }
   .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }
   .graph-stage-column { min-width: 0; }
   .graph-stage { position: relative; height: min(67vh, 650px); min-height: 410px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background-color: var(--surface); background-image: radial-gradient(var(--line-soft) 1px, transparent 1px); background-size: 19px 19px; }
