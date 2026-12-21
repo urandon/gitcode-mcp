@@ -650,7 +650,7 @@ export type ObservationSnapshot = {
 };
 
 export type AdminView = 'Overview' | 'Service' | 'Caches' | 'Jobs' | 'Maintenance' | 'Diagnostics' | 'Local projects';
-export type RepositoryTab = 'coverage' | 'collections' | 'documentation' | 'search' | 'activity';
+export type RepositoryTab = 'coverage' | 'collections' | 'documentation' | 'search' | 'activity' | 'graph';
 
 export const emptySnapshot: ObservationSnapshot = {
   api_version: adminApiVersion,

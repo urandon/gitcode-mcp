@@ -1571,3 +1571,136 @@ test('Search Lab explains hybrid fallback and applies one bounded repair intent'
   await expect(page.getByText('Receipt receipt-rag')).toBeVisible();
   expect(repairKeys).toHaveLength(2); expect(repairKeys[1]).toBe(repairKeys[0]);
 });
+
+const graphNodes = [
+  { id: 'ISSUE-42', kind: 'issue', title: 'Graph root', status: 'open', path: 'issues/42.md' },
+  { id: 'ISSUE-43', kind: 'issue', title: 'Graph child', status: 'open', path: 'issues/43.md' },
+  { id: 'PR-7', kind: 'pull_request', title: 'Graph pull request', status: 'open', path: 'pulls/7.md' },
+  { id: 'ISSUECOMMENT-42-1', kind: 'issue_comment', title: 'Graph reply', status: 'open', path: 'issues/42/comments/1.md' },
+];
+const graphEdges = [
+  { source_id: 'ISSUE-43', target_id: 'ISSUE-42', source_kind: 'issue', edge_type: 'mention', origin: 'extracted_text' },
+  { source_id: 'ISSUECOMMENT-42-1', target_id: 'ISSUE-42', source_kind: 'issue_comment', edge_type: 'parent', origin: 'stored_link' },
+  { source_id: 'ISSUE-42', target_id: 'ISSUE-42', source_kind: 'issue', edge_type: 'mention', origin: 'extracted_text' },
+];
+const graphCounts = {
+  nodes: 4, edges: 3, self_mentions: 1,
+  nodes_by_kind: [{ name: 'issue', count: 2 }, { name: 'pull_request', count: 1 }, { name: 'issue_comment', count: 1 }],
+  edges_by_type: [{ name: 'mention', count: 2 }, { name: 'parent', count: 1 }],
+  edges_by_origin: [{ name: 'extracted_text', count: 2 }, { name: 'stored_link', count: 1 }],
+  mention_backfill: 'complete', mention_backfill_scanned: 4, mention_backfill_limited: 0,
+};
+
+function graphPayload(state = 'ready') {
+  return {
+    schema_version: 'gitcode-mcp.source-graph.v1', repo_id: 'example/repo', revision: 'v1.4.4.3.1',
+    generated_at: new Date().toISOString(), mode: 'snapshot', state, counts: graphCounts,
+    limits: { node_page_default: 500, node_page_max: 2000, edge_page_default: 1000, edge_page_max: 5000, snapshot_node_limit: 10000, snapshot_edge_limit: 25000 },
+    ...(state === 'too_large' ? {} : { nodes: graphNodes, edges: graphEdges }),
+  };
+}
+
+function graphResponse(graph: ReturnType<typeof graphPayload>, body: Record<string, unknown> = graphPayload()) {
+  return { api_version: '1', result: { cache_ref: 'cache-111111112222', repo_id: 'example/repo', body, graph } };
+}
+
+test('graph explorer is a bounded semantic Admin view with keyboard and mouse interactions', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON();
+    graphCalls.push(body);
+    expect(route.request().headers()['x-csrf-token']).toBe('csrf-test');
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page).toHaveURL(/tab=graph/);
+  await expect(page.getByRole('heading', { name: 'Entity connectivity' })).toBeVisible();
+  await expect(page.locator('.graph-stats')).toContainText('Nodes4');
+  await expect(page.locator('.graph-stats')).toContainText('Typed edges3');
+  await expect(page.locator('.graph-stats')).toContainText('Self-mentions excluded1');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  expect(graphCalls).toEqual([{ cache_ref: 'cache-111111112222', repo_id: 'example/repo', mode: 'snapshot' }]);
+
+  const search = page.getByLabel('Search by stable ID or title');
+  await search.fill('child');
+  const searchResult = page.getByRole('region', { name: 'Search results' }).getByRole('button', { name: /Select ISSUE-43, issue, Graph child/ });
+  await expect(searchResult).toBeVisible();
+  await search.press('Enter');
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph child');
+  await expect(page.locator('.graph-detail')).toContainText('outgoing mention · extracted text');
+  await page.getByRole('complementary', { name: 'Entity detail' }).getByRole('button', { name: /Select neighbor ISSUE-42/ }).click();
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph root');
+  await expect(page.locator('.graph-detail')).toContainText('incoming mention · extracted text');
+  await page.getByRole('button', { name: 'Show neighborhood' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  await page.getByRole('button', { name: 'Exit neighborhood' }).click();
+  await page.getByLabel('Node kind').selectOption('issue');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
+  await page.getByRole('checkbox', { name: /mention/ }).uncheck();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 0 edges visible');
+  await page.getByRole('button', { name: 'Reset filters and view' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+
+  const canvas = page.locator('canvas.graph-canvas');
+  await canvas.focus();
+  await canvas.press('ArrowDown');
+  await expect(page.locator('.graph-explorer .sr-only')).toContainText('Candidate ISSUE-42');
+  await canvas.press('Enter');
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph root');
+
+  await page.getByRole('radio', { name: 'Dark' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Open maintenance controls' }).click();
+  await expect(page).toHaveURL(/view=Maintenance/);
+  expect(graphCalls).toHaveLength(1);
+});
+
+test('graph explorer falls back to bounded node and edge pages when snapshot state is too_large', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    graphCalls.push(body);
+    let graph = graphPayload('too_large');
+    if (body.mode === 'nodes') {
+      const second = body.cursor === 'nodes-next';
+      graph = { ...graph, mode: 'nodes', nodes: second ? graphNodes.slice(2) : graphNodes.slice(0, 2), ...(second ? {} : { next_cursor: 'nodes-next' }) };
+    } else if (body.mode === 'edges') {
+      const second = body.cursor === 'edges-next';
+      graph = { ...graph, mode: 'edges', edges: second ? graphEdges.slice(2) : graphEdges.slice(0, 2), ...(second ? {} : { next_cursor: 'edges-next' }) };
+    }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graph, body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByText('Bounded page fallback')).toBeVisible();
+  await expect(page.locator('.graph-explorer')).toContainText('loaded 4 nodes and 3 typed edges in 4 bounded pages');
+  await expect(page.locator('.graph-stats')).toContainText('Nodes4');
+  expect(graphCalls.map((call) => call.mode)).toEqual(['snapshot', 'nodes', 'nodes', 'edges', 'edges']);
+  expect(graphCalls[1]).toMatchObject({ limit: 2000, cursor: '' });
+  expect(graphCalls[2]).toMatchObject({ limit: 2000, cursor: 'nodes-next' });
+  expect(graphCalls[3]).toMatchObject({ limit: 5000, cursor: '' });
+  expect(graphCalls[4]).toMatchObject({ limit: 5000, cursor: 'edges-next' });
+});
+
+test('graph explorer keeps a typed graph fetch failure visible and retryable', async ({ page }) => {
+  await mockAdmin(page);
+  let attempts = 0;
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    attempts += 1;
+    await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: { code: 'capability_policy_denied', message: 'The trusted instance policy denies this operation.' } }) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByRole('alert')).toContainText('Graph observation unavailable');
+  await expect(page.getByRole('alert')).toContainText('The trusted instance policy denies this operation.');
+  await page.getByRole('button', { name: 'Retry graph read' }).click();
+  await expect.poll(() => attempts).toBe(2);
+});

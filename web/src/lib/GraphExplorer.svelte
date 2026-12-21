@@ -1,0 +1,1061 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { Search } from '@lucide/svelte';
+  import { select } from 'd3-selection';
+  import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
+  import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
+
+  interface Props {
+    cacheRef: string;
+    repoId: string;
+    csrfToken: string;
+    lastSync?: string;
+    onOpenMaintenance: () => void;
+  }
+
+  interface GraphFacet {
+    name: string;
+    count: number;
+  }
+
+  interface GraphCounts {
+    nodes: number;
+    edges: number;
+    self_mentions: number;
+    nodes_by_kind: GraphFacet[];
+    edges_by_type: GraphFacet[];
+    edges_by_origin: GraphFacet[];
+    mention_backfill: string;
+    mention_backfill_scanned: number;
+    mention_backfill_limited: number;
+  }
+
+  interface GraphNode {
+    id: string;
+    kind: string;
+    title: string;
+    status: string;
+    path: string;
+  }
+
+  interface GraphEdge {
+    source_id: string;
+    target_id: string;
+    source_kind: string;
+    edge_type: string;
+    origin: string;
+  }
+
+  interface GraphPayload {
+    schema_version: string;
+    repo_id: string;
+    revision: string;
+    generated_at: string;
+    mode: string;
+    state: string;
+    counts: GraphCounts;
+    nodes?: GraphNode[];
+    edges?: GraphEdge[];
+    next_cursor?: string;
+  }
+
+  interface DrawNode extends GraphNode, SimulationNodeDatum {
+    degree: number;
+    uniqueNeighborDegree: number;
+    mentionIn: number;
+    mentionOut: number;
+    storedIn: number;
+    storedOut: number;
+    radius: number;
+    x: number;
+    y: number;
+  }
+
+  interface Incident {
+    edge: GraphEdge;
+    otherId: string;
+    direction: 'in' | 'out';
+  }
+
+  interface NeighborGroup {
+    node: DrawNode;
+    relations: string[];
+  }
+
+  const CORE_KINDS = new Set(['issue', 'pull_request', 'milestone']);
+  const DEFAULT_LAYERS: Record<string, boolean> = { mention: true, parent: true, milestone: true };
+  const KIND_META: Record<string, { label: string; color: string }> = {
+    issue: { label: 'issue', color: '#2d68a6' },
+    pull_request: { label: 'pull request', color: '#b95c2e' },
+    milestone: { label: 'milestone', color: '#26836a' },
+    issue_comment: { label: 'issue comment', color: '#7098c7' },
+    pr_comment: { label: 'PR comment', color: '#c89778' },
+    wiki: { label: 'wiki', color: '#7769ac' },
+    label: { label: 'label', color: '#748293' },
+  };
+  const EDGE_COLORS: Record<string, string> = { mention: '#6d85a0', parent: '#8f75b2', milestone: '#26836a' };
+  const LAYER_ORDER = ['mention', 'parent', 'milestone'];
+  const PAGED_NODE_LIMIT = 2000;
+  const PAGED_EDGE_LIMIT = 5000;
+  const MAX_VIEWER_NODES = 50000;
+  const MAX_VIEWER_EDGES = 120000;
+
+  let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
+
+  let phase = $state<'loading' | 'paging' | 'layout' | 'ready' | 'empty' | 'error'>('loading');
+  let loadError = $state('');
+  let progress = $state('');
+  let notice = $state('');
+  let payload = $state.raw<GraphPayload | null>(null);
+  let allNodes = $state.raw<DrawNode[]>([]);
+  let edgeList = $state.raw<GraphEdge[]>([]);
+  let byId = $state.raw(new Map<string, DrawNode>());
+  let adjacency = $state.raw(new Map<string, Incident[]>());
+  let selectedId = $state<string | null>(null);
+  let hoveredId = $state<string | null>(null);
+  let scope = $state<'core' | 'all' | 'ego'>('core');
+  let kindFilter = $state('');
+  let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
+  let searchText = $state('');
+  let labelLimit = $state(14);
+  let neighborLimit = $state(40);
+  let liveMessage = $state('');
+  let zoomPercent = $state(100);
+  let keyCandidate = $state(-1);
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let stage = $state<HTMLDivElement | null>(null);
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let zoomBehavior: ZoomBehavior<HTMLCanvasElement, unknown> | undefined;
+  let transform: ZoomTransform = zoomIdentity;
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  let drawQueued = false;
+  let loadSequence = 0;
+  let loadKey = '';
+  let destroyed = false;
+
+  const numberFormat = new Intl.NumberFormat();
+  const num = (value: number) => numberFormat.format(value || 0);
+  const humanTime = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? value : date.toLocaleString();
+  };
+
+  let counts = $derived(payload?.counts);
+  let selectedNode = $derived(selectedId ? byId.get(selectedId) ?? null : null);
+  let hoveredNode = $derived(hoveredId ? byId.get(hoveredId) ?? null : null);
+  let layerNames = $derived.by(() => {
+    const keys = Object.keys(layers);
+    return [...LAYER_ORDER.filter((name) => keys.includes(name)), ...keys.filter((name) => !LAYER_ORDER.includes(name)).sort()];
+  });
+  let kindOptions = $derived(payload?.counts.nodes_by_kind ?? []);
+  let coreCount = $derived(allNodes.filter((node) => CORE_KINDS.has(node.kind)).length);
+  let searchResults = $derived.by(() => {
+    const query = searchText.trim().toLowerCase();
+    if (!query) return [];
+    const matches = allNodes.filter((node) =>
+      node.id.toLowerCase().includes(query) || (node.title || '').toLowerCase().includes(query));
+    return matches
+      .sort((a, b) => {
+        const aExact = a.id.toLowerCase() === query ? 0 : 1;
+        const bExact = b.id.toLowerCase() === query ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        if (a.degree !== b.degree) return b.degree - a.degree;
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, 10);
+  });
+  let visibleNodeIds = $derived.by(() => {
+    if (scope === 'ego' && selectedId) {
+      const visible = new Set<string>([selectedId]);
+      for (const incident of adjacency.get(selectedId) ?? []) {
+        if (layers[incident.edge.edge_type] && incident.otherId !== selectedId) visible.add(incident.otherId);
+      }
+      if (kindFilter) {
+        for (const id of [...visible]) {
+          if (id !== selectedId && byId.get(id)?.kind !== kindFilter) visible.delete(id);
+        }
+      }
+      return visible;
+    }
+    const base = scope === 'core' ? allNodes.filter((node) => CORE_KINDS.has(node.kind)) : allNodes;
+    return new Set((kindFilter ? base.filter((node) => node.kind === kindFilter) : base).map((node) => node.id));
+  });
+  let visibleNodes = $derived.by(() => allNodes.filter((node) => visibleNodeIds.has(node.id)));
+  let visibleEdges = $derived.by(() => edgeList.filter((edge) =>
+    edge.source_id !== edge.target_id &&
+    layers[edge.edge_type] !== false &&
+    visibleNodeIds.has(edge.source_id) &&
+    visibleNodeIds.has(edge.target_id)));
+  let rankedVisible = $derived.by(() => [...visibleNodes].sort((a, b) =>
+    b.degree - a.degree || a.id.localeCompare(b.id)));
+  let topConnected = $derived.by(() => [...allNodes].sort((a, b) =>
+    b.degree - a.degree || a.id.localeCompare(b.id)).slice(0, 6));
+  let neighborGroups = $derived.by((): NeighborGroup[] => {
+    if (!selectedNode) return [];
+    const groups = new Map<string, { node: DrawNode; relations: Set<string> }>();
+    for (const incident of adjacency.get(selectedNode.id) ?? []) {
+      if (!layers[incident.edge.edge_type] || incident.otherId === selectedNode.id) continue;
+      const other = byId.get(incident.otherId);
+      if (!other) continue;
+      let group = groups.get(other.id);
+      if (!group) groups.set(other.id, group = { node: other, relations: new Set<string>() });
+      group.relations.add(relationLabel(incident.edge, incident.direction));
+    }
+    return [...groups.values()]
+      .map((group) => ({ node: group.node, relations: [...group.relations].sort() }))
+      .sort((a, b) => b.node.degree - a.node.degree || a.node.id.localeCompare(b.node.id));
+  });
+
+  function relationLabel(edge: GraphEdge, direction: 'in' | 'out'): string {
+    const relation = direction === 'out' ? 'outgoing' : 'incoming';
+    const origin = edge.origin === 'extracted_text' ? 'extracted text' : 'stored link';
+    return `${relation} ${edge.edge_type} · ${origin}`;
+  }
+
+  function kindLabel(kind: string): string {
+    return KIND_META[kind]?.label ?? kind;
+  }
+
+  function layerCount(layer: string): number {
+    return payload?.counts.edges_by_type.find((facet) => facet.name === layer)?.count ?? 0;
+  }
+
+  async function queryGraph(body: Record<string, unknown>): Promise<GraphPayload> {
+    const response = await fetch('/api/admin/v1/graph/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ cache_ref: cacheRef, repo_id: repoId, ...body }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = (data as { error?: { message?: string; code?: string } }).error;
+      throw new Error(error?.message ? `${error.message}${error.code ? ` (${error.code})` : ''}` : `Graph query failed (${response.status}).`);
+    }
+    return (data as { result?: { graph?: GraphPayload } }).result?.graph as GraphPayload;
+  }
+
+  function installGraph(data: GraphPayload): void {
+    const nodes = (data.nodes ?? []).map((node) => ({
+      ...node,
+      degree: 0,
+      uniqueNeighborDegree: 0,
+      mentionIn: 0,
+      mentionOut: 0,
+      storedIn: 0,
+      storedOut: 0,
+      radius: 3,
+      x: Number.NaN,
+      y: Number.NaN,
+    }));
+    const map = new Map<string, DrawNode>();
+    for (const node of nodes) map.set(node.id, node);
+    const links = new Map<string, Incident[]>();
+    for (const node of nodes) links.set(node.id, []);
+    const neighbors = new Map<string, Set<string>>();
+    for (const node of nodes) neighbors.set(node.id, new Set());
+    for (const edge of data.edges ?? []) {
+      const source = map.get(edge.source_id);
+      const target = map.get(edge.target_id);
+      if (!source || !target) continue;
+      links.get(source.id)?.push({ edge, otherId: target.id, direction: 'out' });
+      links.get(target.id)?.push({ edge, otherId: source.id, direction: 'in' });
+      if (source.id === target.id) continue;
+      source.degree += 1;
+      target.degree += 1;
+      neighbors.get(source.id)?.add(target.id);
+      neighbors.get(target.id)?.add(source.id);
+      if (edge.edge_type === 'mention') {
+        source.mentionOut += 1;
+        target.mentionIn += 1;
+      }
+      if (edge.origin === 'stored_link') {
+        source.storedOut += 1;
+        target.storedIn += 1;
+      }
+    }
+    for (const node of nodes) {
+      node.uniqueNeighborDegree = neighbors.get(node.id)?.size ?? 0;
+      node.radius = Math.min(26, 2.8 + Math.sqrt(node.degree) * 1.05);
+    }
+    payload = data;
+    allNodes = nodes;
+    edgeList = data.edges ?? [];
+    byId = map;
+    adjacency = links;
+    layers = Object.fromEntries(
+      Object.keys(layers)
+        .concat(data.counts.edges_by_type.map((facet) => facet.name))
+        .filter((name, index, names) => names.indexOf(name) === index)
+        .map((name) => [name, layers[name] ?? true]),
+    );
+  }
+
+  function layoutGraph(nodes: DrawNode[], edges: GraphEdge[]): void {
+    if (nodes.length === 0) return;
+    const linkData: SimulationLinkDatum<DrawNode>[] = edges
+      .filter((edge) => edge.source_id !== edge.target_id)
+      .map((edge) => ({ source: edge.source_id, target: edge.target_id }));
+    const simulation = forceSimulation<DrawNode>(nodes)
+      .stop()
+      .alphaDecay(0.1)
+      .velocityDecay(0.42)
+      .force('link', forceLink<DrawNode, SimulationLinkDatum<DrawNode>>(linkData).id((node) => node.id).distance(26).strength(0.04))
+      .force('charge', forceManyBody<DrawNode>().strength(-12).theta(0.9))
+      .force('center', forceCenter(0, 0).strength(0.03))
+      .force('x', forceX(0).strength(0.02))
+      .force('y', forceY(0).strength(0.02));
+    const ticks = nodes.length > 5000 ? 35 : 65;
+    for (let i = 0; i < ticks; i++) simulation.tick();
+    simulation.stop();
+    for (const node of nodes) {
+      if (!Number.isFinite(node.x)) node.x = 0;
+      if (!Number.isFinite(node.y)) node.y = 0;
+    }
+  }
+
+  async function loadGraph(sequence: number, attempt = 0): Promise<void> {
+    phase = 'loading';
+    loadError = '';
+    progress = 'Reading the bounded graph snapshot…';
+    notice = '';
+    payload = null;
+    allNodes = [];
+    edgeList = [];
+    byId = new Map();
+    adjacency = new Map();
+    selectedId = null;
+    hoveredId = null;
+    scope = 'core';
+    kindFilter = '';
+    searchText = '';
+    neighborLimit = 40;
+    keyCandidate = -1;
+    layers = { ...DEFAULT_LAYERS };
+    try {
+      let result = await queryGraph({ mode: 'snapshot' });
+      if (sequence !== loadSequence) return;
+      let pageCount = 0;
+      if (result.state === 'too_large') {
+        if (result.counts.nodes > MAX_VIEWER_NODES || result.counts.edges > MAX_VIEWER_EDGES) {
+          throw new Error(`This graph has ${num(result.counts.nodes)} nodes and ${num(result.counts.edges)} typed edges. The interactive viewer loads at most ${num(MAX_VIEWER_NODES)} nodes / ${num(MAX_VIEWER_EDGES)} edges through bounded pages.`);
+        }
+        phase = 'paging';
+        progress = 'The snapshot exceeds 10,000 nodes / 25,000 edges; loading bounded pages…';
+        const nodes: GraphNode[] = [];
+        const edges: GraphEdge[] = [];
+        const seen = new Set<string>();
+        let cursor = '';
+        for (;;) {
+          const page = await queryGraph({ mode: 'nodes', limit: PAGED_NODE_LIMIT, cursor });
+          if (sequence !== loadSequence) return;
+          if (page.revision !== result.revision) throw new Error('The cached graph changed while pages were loading. Reload to get a new revision.');
+          nodes.push(...(page.nodes ?? []));
+          pageCount += 1;
+          progress = `Loading node page ${pageCount}: ${num(nodes.length)} / ${num(result.counts.nodes)} nodes…`;
+          cursor = page.next_cursor ?? '';
+          if (!cursor) break;
+          if (seen.has(cursor)) throw new Error('The graph cursor repeated; reload the view.');
+          seen.add(cursor);
+        }
+        seen.clear();
+        cursor = '';
+        for (;;) {
+          const page = await queryGraph({ mode: 'edges', limit: PAGED_EDGE_LIMIT, cursor });
+          if (sequence !== loadSequence) return;
+          if (page.revision !== result.revision) throw new Error('The cached graph changed while pages were loading. Reload to get a new revision.');
+          edges.push(...(page.edges ?? []));
+          pageCount += 1;
+          progress = `Loading edge page ${pageCount}: ${num(edges.length)} / ${num(result.counts.edges)} typed edges…`;
+          cursor = page.next_cursor ?? '';
+          if (!cursor) break;
+          if (seen.has(cursor)) throw new Error('The graph cursor repeated; reload the view.');
+          seen.add(cursor);
+        }
+        if (nodes.length !== result.counts.nodes || edges.length !== result.counts.edges) {
+          throw new Error('Bounded graph pages did not cover the advertised revision. Reload the view.');
+        }
+        notice = `The snapshot was too large for one response; loaded ${num(nodes.length)} nodes and ${num(edges.length)} typed edges in ${pageCount} bounded pages.`;
+        result = { ...result, state: 'ready', nodes, edges };
+      }
+      if (result.state === 'changed') throw new Error('The cache changed while the snapshot was read. Reload the view.');
+      installGraph(result);
+      if (allNodes.length === 0) {
+        phase = 'empty';
+        progress = '';
+        return;
+      }
+      phase = 'layout';
+      progress = `Laying out ${num(allNodes.length)} cached entities…`;
+      await tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (sequence !== loadSequence) return;
+      layoutGraph(allNodes, edgeList);
+      allNodes = [...allNodes];
+      phase = 'ready';
+      progress = '';
+      if (coreCount === 0) scope = 'all';
+      await tick();
+      resizeCanvas();
+      fitView();
+    } catch (error) {
+      if (sequence !== loadSequence) return;
+      const message = error instanceof Error ? error.message : String(error);
+      const racedSnapshot = /snapshot changed|graph changed while|changed while the snapshot/i.test(message);
+      if (racedSnapshot && attempt < 1) {
+        loadSequence += 1;
+        void loadGraph(loadSequence, attempt + 1);
+        return;
+      }
+      phase = 'error';
+      progress = '';
+      loadError = message;
+    }
+  }
+
+  $effect(() => {
+    const key = `${cacheRef}\u0000${repoId}\u0000${csrfToken}`;
+    if (key === loadKey) return;
+    loadKey = key;
+    loadSequence += 1;
+    void loadGraph(loadSequence);
+  });
+
+  $effect(() => {
+    void visibleNodes.length;
+    void visibleEdges.length;
+    void selectedId;
+    void hoveredId;
+    void labelLimit;
+    scheduleDraw();
+  });
+
+  function retry(): void {
+    loadSequence += 1;
+    void loadGraph(loadSequence);
+  }
+
+  function selectNode(id: string, moveView = false): void {
+    const node = byId.get(id);
+    if (!node) return;
+    if (scope === 'core' && !CORE_KINDS.has(node.kind)) scope = 'all';
+    if (kindFilter && node.kind !== kindFilter) kindFilter = '';
+    selectedId = id;
+    hoveredId = null;
+    keyCandidate = -1;
+    neighborLimit = 40;
+    liveMessage = `Selected ${node.id}: ${node.title}`;
+    if (moveView) void tick().then(() => zoomToNode(node));
+    else if (scope === 'ego') void tick().then(fitView);
+  }
+
+  function clearSelection(): void {
+    selectedId = null;
+    hoveredId = null;
+    keyCandidate = -1;
+    neighborLimit = 40;
+    if (scope === 'ego') scope = 'core';
+    liveMessage = 'Selection cleared.';
+    void tick().then(fitView);
+  }
+
+  function setScope(next: 'core' | 'all' | 'ego'): void {
+    scope = next;
+    keyCandidate = -1;
+    if (next === 'core' && selectedNode && !CORE_KINDS.has(selectedNode.kind)) selectedId = null;
+    void tick().then(fitView);
+  }
+
+  function toggleEgo(): void {
+    if (!selectedNode) return;
+    if (scope === 'ego') scope = CORE_KINDS.has(selectedNode.kind) ? 'core' : 'all';
+    else scope = 'ego';
+    neighborLimit = 40;
+    keyCandidate = -1;
+    liveMessage = scope === 'ego'
+      ? `Showing the neighborhood of ${selectedNode.id}.`
+      : 'Returned to the previous scope.';
+    void tick().then(fitView);
+  }
+
+  function resetView(): void {
+    selectedId = null;
+    hoveredId = null;
+    keyCandidate = -1;
+    kindFilter = '';
+    scope = 'core';
+    layers = Object.fromEntries(layerNames.map((name) => [name, true]));
+    neighborLimit = 40;
+    labelLimit = 14;
+    liveMessage = 'Graph filters reset.';
+    void tick().then(fitView);
+  }
+
+  function chooseSearchResult(id: string): void {
+    selectNode(id, true);
+    searchText = '';
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && searchResults.length > 0) {
+      event.preventDefault();
+      chooseSearchResult(searchResults[0].id);
+    } else if (event.key === 'Escape') {
+      searchText = '';
+      event.preventDefault();
+    }
+  }
+
+  function onCanvasKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      clearSelection();
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (rankedVisible.length > 0) {
+        const candidate = rankedVisible[Math.max(0, keyCandidate) % rankedVisible.length];
+        selectNode(candidate.id, true);
+      }
+      event.preventDefault();
+      return;
+    }
+    if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+    if (rankedVisible.length === 0) return;
+    event.preventDefault();
+    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+    keyCandidate = (keyCandidate + step + rankedVisible.length) % rankedVisible.length;
+    const candidate = rankedVisible[keyCandidate];
+    hoveredId = candidate.id;
+    liveMessage = `Candidate ${candidate.id}: ${candidate.title}. Press Enter to select.`;
+  }
+
+  function fitView(): void {
+    if (!visibleNodes.length || width < 2 || height < 2) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const node of visibleNodes) {
+      minX = Math.min(minX, node.x - node.radius);
+      minY = Math.min(minY, node.y - node.radius);
+      maxX = Math.max(maxX, node.x + node.radius);
+      maxY = Math.max(maxY, node.y + node.radius);
+    }
+    const pad = 46;
+    const k = Math.min(1.7, Math.max(0.03, Math.min(
+      (width - pad * 2) / Math.max(1, maxX - minX),
+      (height - pad * 2) / Math.max(1, maxY - minY),
+    )));
+    const target = zoomIdentity
+      .translate(width / 2, height / 2)
+      .scale(k)
+      .translate(-(minX + maxX) / 2, -(minY + maxY) / 2);
+    setTransform(target);
+  }
+
+  function setTransform(target: ZoomTransform): void {
+    if (canvas && zoomBehavior) {
+      select(canvas).call(zoomBehavior.transform, target);
+    } else {
+      transform = target;
+      scheduleDraw();
+    }
+  }
+
+  function zoomBy(factor: number): void {
+    if (canvas && zoomBehavior) select(canvas).call(zoomBehavior.scaleBy, factor);
+  }
+
+  function zoomToNode(node: DrawNode): void {
+    if (width < 2 || height < 2) return;
+    const k = Math.max(transform.k, 1.15);
+    setTransform(zoomIdentity.translate(width / 2, height / 2).scale(k).translate(-node.x, -node.y));
+  }
+
+  function resizeCanvas(): void {
+    if (!stage || !canvas) return;
+    const rect = stage.getBoundingClientRect();
+    width = Math.max(1, Math.round(rect.width));
+    height = Math.max(1, Math.round(rect.height));
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelWidth = Math.round(width * dpr);
+    const pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    scheduleDraw();
+  }
+
+  function scheduleDraw(): void {
+    if (drawQueued || destroyed) return;
+    drawQueued = true;
+    requestAnimationFrame(() => {
+      drawQueued = false;
+      draw();
+    });
+  }
+
+  function screenRadius(node: DrawNode, k: number): number {
+    return Math.max(node.radius * 0.85, 1.25 / Math.sqrt(Math.max(k, 0.01)));
+  }
+
+  function draw(): void {
+    if (!canvas || phase !== 'ready') return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const styles = getComputedStyle(document.documentElement);
+    const textColor = styles.getPropertyValue('--text').trim() || '#18201e';
+    const surfaceColor = styles.getPropertyValue('--surface').trim() || '#fbfaf7';
+    const accent = styles.getPropertyValue('--accent').trim() || '#207f72';
+    const k = transform.k;
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, width, height);
+    context.save();
+    context.translate(transform.x, transform.y);
+    context.scale(k, k);
+
+    const byLayer = new Map<string, GraphEdge[]>();
+    for (const edge of visibleEdges) {
+      const group = byLayer.get(edge.edge_type);
+      if (group) group.push(edge);
+      else byLayer.set(edge.edge_type, [edge]);
+    }
+    for (const [type, group] of byLayer) {
+      context.beginPath();
+      for (const edge of group) {
+        const source = byId.get(edge.source_id);
+        const target = byId.get(edge.target_id);
+        if (!source || !target) continue;
+        context.moveTo(source.x, source.y);
+        context.lineTo(target.x, target.y);
+      }
+      context.globalAlpha = type === 'milestone' ? 0.6 : 0.28;
+      context.strokeStyle = EDGE_COLORS[type] || '#8192a8';
+      context.lineWidth = Math.max(0.55, (type === 'milestone' ? 1.15 : 0.75) / k);
+      context.setLineDash(type === 'parent' ? [2.4 / k, 2.7 / k] : []);
+      context.stroke();
+    }
+    context.setLineDash([]);
+    context.globalAlpha = 1;
+
+    if (selectedId) {
+      context.beginPath();
+      for (const edge of visibleEdges) {
+        if (edge.source_id !== selectedId && edge.target_id !== selectedId) continue;
+        const source = byId.get(edge.source_id);
+        const target = byId.get(edge.target_id);
+        if (!source || !target) continue;
+        context.moveTo(source.x, source.y);
+        context.lineTo(target.x, target.y);
+      }
+      context.globalAlpha = 0.82;
+      context.strokeStyle = accent;
+      context.lineWidth = Math.max(1.3, 1.8 / k);
+      context.stroke();
+      context.globalAlpha = 1;
+    }
+
+    const nodeGroups = new Map<string, DrawNode[]>();
+    for (const node of visibleNodes) {
+      const list = nodeGroups.get(node.kind);
+      if (list) list.push(node);
+      else nodeGroups.set(node.kind, [node]);
+    }
+    for (const [kind, group] of nodeGroups) {
+      context.beginPath();
+      for (const node of group) {
+        context.moveTo(node.x + screenRadius(node, k), node.y);
+        context.arc(node.x, node.y, screenRadius(node, k), 0, Math.PI * 2);
+      }
+      context.fillStyle = KIND_META[kind]?.color || '#748293';
+      context.fill();
+    }
+
+    for (const id of [selectedId, hoveredId]) {
+      if (!id) continue;
+      const node = byId.get(id);
+      if (!node || !visibleNodeIds.has(id)) continue;
+      context.beginPath();
+      context.arc(node.x, node.y, screenRadius(node, k) + Math.max(1.8, 3 / k), 0, Math.PI * 2);
+      context.strokeStyle = id === selectedId ? accent : '#8290a0';
+      context.lineWidth = Math.max(1.4, 1.8 / k);
+      context.stroke();
+    }
+    context.restore();
+
+    const labels = rankedVisible.slice(0, labelLimit);
+    if (selectedNode && !labels.some((node) => node.id === selectedNode.id)) labels.push(selectedNode);
+    context.save();
+    context.font = '600 11px Inter, system-ui, -apple-system, sans-serif';
+    context.textBaseline = 'top';
+    context.lineJoin = 'round';
+    for (const node of labels) {
+      const x = transform.applyX(node.x) + Math.max(4, screenRadius(node, k) * k + 4);
+      const y = transform.applyY(node.y) - 6;
+      if (x < 4 || y < 2 || x > width - 100 || y > height - 18) continue;
+      const text = node.kind === 'milestone' ? node.title || node.id : node.id;
+      context.strokeStyle = surfaceColor;
+      context.lineWidth = 3;
+      context.strokeText(text, x, y);
+      context.fillStyle = textColor;
+      context.fillText(text, x, y);
+    }
+    context.restore();
+  }
+
+  function hitTest(clientX: number, clientY: number): DrawNode | null {
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    let best: DrawNode | null = null;
+    let bestDistance = Infinity;
+    const k = transform.k;
+    for (const node of visibleNodes) {
+      const dx = transform.applyX(node.x) - px;
+      const dy = transform.applyY(node.y) - py;
+      const distance = dx * dx + dy * dy;
+      const limit = screenRadius(node, k) * k + 5;
+      if (distance <= limit * limit && distance < bestDistance) {
+        best = node;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  function onCanvasClick(event: MouseEvent): void {
+    const node = hitTest(event.clientX, event.clientY);
+    if (node) selectNode(node.id);
+  }
+
+  function onCanvasPointerMove(event: PointerEvent): void {
+    if (event.buttons !== 0) return;
+    const node = hitTest(event.clientX, event.clientY);
+    if (hoveredId !== (node?.id ?? null)) hoveredId = node?.id ?? null;
+  }
+
+  onMount(() => {
+    if (!canvas) return;
+    zoomBehavior = zoom<HTMLCanvasElement, unknown>()
+      .scaleExtent([0.03, 18])
+      .on('zoom', (event) => {
+        transform = event.transform;
+        zoomPercent = Math.round(event.transform.k * 100);
+        scheduleDraw();
+      });
+    select(canvas).call(zoomBehavior).on('dblclick.zoom', null);
+    const observer = new ResizeObserver(() => resizeCanvas());
+    if (stage) observer.observe(stage);
+    const themeObserver = new MutationObserver(() => scheduleDraw());
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    };
+    window.addEventListener('keydown', onKey);
+    resizeCanvas();
+    return () => {
+      destroyed = true;
+      window.removeEventListener('keydown', onKey);
+      observer.disconnect();
+      themeObserver.disconnect();
+      select(canvas).on('.zoom', null);
+    };
+  });
+</script>
+
+<section class="repository-section graph-explorer" aria-labelledby="graph-title">
+  <div class="section-heading">
+    <div>
+      <p class="section-kicker">BOUNDED CACHE GRAPH</p>
+      <h2 id="graph-title">Entity connectivity</h2>
+      <p class="graph-intro">Inspect typed relationships between cached entities. Direction is source → target; extracted mentions and stored links stay separate. Opening this view makes no GitCode request.</p>
+    </div>
+    {#if payload}
+      <dl class="graph-stats" aria-label="Graph counts">
+        <div><dt>Nodes</dt><dd>{num(counts?.nodes ?? 0)}</dd></div>
+        <div><dt>Typed edges</dt><dd>{num(counts?.edges ?? 0)}</dd></div>
+        <div><dt>Self-mentions excluded</dt><dd>{num(counts?.self_mentions ?? 0)}</dd></div>
+      </dl>
+    {/if}
+  </div>
+
+  {#if phase === 'loading' || phase === 'paging' || phase === 'layout'}
+    <div class="graph-state" role="status" aria-live="polite">
+      <span class="graph-spinner" aria-hidden="true"></span>
+      <div><strong>{phase === 'layout' ? 'Laying out the graph' : phase === 'paging' ? 'Continuing by bounded pages' : 'Reading cached graph'}</strong><span>{progress}</span></div>
+    </div>
+  {:else if phase === 'error'}
+    <div class="action-result error graph-error" role="alert">
+      <div><strong>Graph observation unavailable</strong><span>{loadError}</span></div>
+      <button type="button" class="primary-action" onclick={retry}>Retry graph read</button>
+    </div>
+  {:else if phase === 'empty'}
+    <div class="empty-state"><h3>No cached entities to graph</h3><p>This repository binding has no cached source records yet. Use the existing bounded maintenance and sync controls to populate the cache.</p></div>
+  {:else if payload}
+    {#if notice}<div class="historical-note"><div><strong>Bounded page fallback</strong><p>{notice}</p></div></div>{/if}
+    <div class="graph-freshness">
+      <div>
+        <strong>Cache snapshot</strong>
+        <span>Revision <code>{payload.revision}</code> · generated {humanTime(payload.generated_at)} · mention backfill {payload.counts.mention_backfill} ({num(payload.counts.mention_backfill_scanned)} scanned, {num(payload.counts.mention_backfill_limited)} limited).</span>
+        <span>{lastSync ? `Last retained sync: ${humanTime(lastSync)}.` : 'No retained sync event is available.'} Remote coverage is unknown.</span>
+      </div>
+      <button type="button" class="text-action" onclick={onOpenMaintenance}>Open maintenance controls</button>
+    </div>
+
+    <div class="graph-controls">
+      <div class="graph-search">
+        <label for="graph-search">Search by stable ID or title</label>
+        <div class="graph-search-box">
+          <Search size={15} aria-hidden="true" />
+          <input id="graph-search" bind:this={searchInput} bind:value={searchText} onkeydown={onSearchKeyDown}
+            type="search" autocomplete="off" spellcheck="false" placeholder="ISSUE-42 or a title word"
+            aria-controls="graph-search-results" aria-describedby="graph-search-hint" />
+        </div>
+        <p id="graph-search-hint" class="helper">Case-insensitive substring search; up to 10 matches. Press <kbd>/</kbd> to focus.</p>
+        {#if searchText.trim()}
+          <div class="graph-search-results" id="graph-search-results" role="region" aria-label="Search results">
+            {#if searchResults.length === 0}
+              <p class="helper">No cached entity matches “{searchText.trim()}”.</p>
+            {:else}
+              <span class="helper">{searchResults.length} matching cached {searchResults.length === 1 ? 'entity' : 'entities'}</span>
+              <ul>
+                {#each searchResults as result}
+                  <li>
+                    <button type="button" onclick={() => chooseSearchResult(result.id)} aria-label={`Select ${result.id}, ${kindLabel(result.kind)}, ${result.title}`}>
+                      <strong>{result.id}</strong><span>{result.title || '(no title)'}</span><small>{kindLabel(result.kind)} · {num(result.degree)} neighbors</small>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <fieldset class="graph-scope">
+        <legend>Graph scope</legend>
+        <div class="graph-segmented">
+          <button type="button" class:active={scope === 'core'} aria-pressed={scope === 'core'} onclick={() => setScope('core')}>Core <small>{num(coreCount)}</small></button>
+          <button type="button" class:active={scope === 'all'} aria-pressed={scope === 'all'} onclick={() => setScope('all')}>All <small>{num(allNodes.length)}</small></button>
+        </div>
+        <p class="helper">{scope === 'core' ? 'Issue, pull request, and milestone nodes.' : scope === 'ego' ? 'Selected entity and its enabled-layer neighbors.' : 'All cached sources, including comments, wiki, and labels.'}</p>
+      </fieldset>
+
+      <fieldset class="graph-filters">
+        <legend>Edge layers</legend>
+        <div class="graph-layer-list">
+          {#each layerNames as layer}
+            <label>
+              <input type="checkbox" bind:checked={layers[layer]} />
+              <span>{layer}</span><small>{num(layerCount(layer))}</small>
+            </label>
+          {/each}
+        </div>
+        <label class="graph-kind-filter" for="graph-kind">Node kind
+          <select id="graph-kind" bind:value={kindFilter}>
+            <option value="">All kinds</option>
+            {#each kindOptions as option}<option value={option.name}>{kindLabel(option.name)} ({num(option.count)})</option>{/each}
+          </select>
+        </label>
+      </fieldset>
+
+      <div class="graph-view-controls">
+        <label for="graph-label-limit">Labels <output>{labelLimit}</output></label>
+        <input id="graph-label-limit" type="range" min="0" max="30" step="1" bind:value={labelLimit} />
+        <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
+      </div>
+    </div>
+
+    <div class="graph-layout">
+      <div class="graph-stage-column">
+        <div class="graph-stage" bind:this={stage}>
+          <!-- The canvas is a custom keyboard widget with explicit arrow/Enter handling and a text-described procedure. -->
+          <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
+          <canvas bind:this={canvas} class="graph-canvas" tabindex="0" role="application"
+            aria-label={`Interactive cached entity graph. ${num(visibleNodes.length)} visible nodes and ${num(visibleEdges.length)} visible typed edges. Click a node for detail, use arrow keys to move a candidate and Enter to select.`}
+            aria-describedby="graph-canvas-help"
+            onclick={onCanvasClick} onpointermove={onCanvasPointerMove} onpointerleave={() => hoveredId = null} onkeydown={onCanvasKeyDown}></canvas>
+          <div class="graph-overlay graph-overlay-top" aria-live="polite">{num(visibleNodes.length)} nodes · {num(visibleEdges.length)} edges visible</div>
+          <div class="graph-overlay graph-overlay-bottom" aria-hidden="true">{hoveredNode ? `${hoveredNode.id} · ${hoveredNode.title}` : 'Click a node to inspect it. Drag to pan, wheel to zoom.'}</div>
+          <div class="graph-zoom" role="group" aria-label="Graph zoom">
+            <button type="button" aria-label="Zoom in" onclick={() => zoomBy(1.35)}>+</button>
+            <button type="button" aria-label="Zoom out" onclick={() => zoomBy(1 / 1.35)}>−</button>
+            <button type="button" aria-label="Fit graph to view" onclick={() => fitView()}>Fit</button>
+          </div>
+          <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
+        </div>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel or zoom buttons to zoom. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        {#if visibleNodes.length === 0}
+          <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
+        {/if}
+      </div>
+
+      <aside class="graph-detail" aria-label="Entity detail">
+        {#if selectedNode}
+          <div class="graph-detail-heading">
+            <div><span class="section-kicker">ENTITY CARD</span><span class="graph-kind-badge">{kindLabel(selectedNode.kind)}</span></div>
+            <button type="button" class="text-action" onclick={clearSelection}>Clear selection</button>
+          </div>
+          <h3>{selectedNode.title || selectedNode.id}</h3>
+          <code>{selectedNode.id}</code>
+          <dl class="graph-detail-meta">
+            <div><dt>Status</dt><dd>{selectedNode.status || 'unknown'}</dd></div>
+            <div><dt>Path</dt><dd>{selectedNode.path || '—'}</dd></div>
+            <div><dt>Connectivity degree</dt><dd>{num(selectedNode.degree)}</dd></div>
+            <div><dt>Unique neighbors</dt><dd>{num(selectedNode.uniqueNeighborDegree)}</dd></div>
+            <div><dt>Mention in / out</dt><dd>{num(selectedNode.mentionIn)} / {num(selectedNode.mentionOut)}</dd></div>
+            <div><dt>Stored in / out</dt><dd>{num(selectedNode.storedIn)} / {num(selectedNode.storedOut)}</dd></div>
+          </dl>
+          <div class="graph-detail-actions">
+            <button type="button" class="primary-action" aria-pressed={scope === 'ego'} onclick={toggleEgo}>{scope === 'ego' ? 'Exit neighborhood' : 'Show neighborhood'}</button>
+            <button type="button" onclick={() => zoomToNode(selectedNode)}>Zoom to entity</button>
+          </div>
+          <h4>Neighbors <span>{num(neighborGroups.length)}</span></h4>
+          <p class="helper">← incoming / → outgoing is relative to the selected entity. Disabled layers are omitted.</p>
+          {#if neighborGroups.length === 0}
+            <p class="helper">No enabled-layer neighbors for this entity.</p>
+          {:else}
+            <div class="graph-neighbors">
+              {#each neighborGroups.slice(0, neighborLimit) as group}
+                <button type="button" class="graph-neighbor" onclick={() => selectNode(group.node.id, true)} aria-label={`Select neighbor ${group.node.id}, ${kindLabel(group.node.kind)}, ${group.node.title}`}>
+                  <strong>{group.node.id}</strong>
+                  <span>{group.node.title || '(no title)'}</span>
+                  <small>{group.relations.join(' · ')}</small>
+                </button>
+              {/each}
+            </div>
+            {#if neighborGroups.length > neighborLimit}
+              <button type="button" class="text-action" onclick={() => neighborLimit += 40}>Show more neighbors ({num(neighborGroups.length - neighborLimit)} remaining)</button>
+            {/if}
+          {/if}
+        {:else}
+          <span class="section-kicker">ENTITY CARD</span>
+          <h3>Select an entity</h3>
+          <p class="helper">Choose a node on the canvas, a search result, or one of the most connected entities below. Keyboard users can cycle canvas candidates with arrow keys and press Enter.</p>
+          <h4>Most connected</h4>
+          <div class="graph-neighbors">
+            {#each topConnected as node}
+              <button type="button" class="graph-neighbor" onclick={() => selectNode(node.id, true)} aria-label={`Select ${node.id}, ${kindLabel(node.kind)}, ${node.title}`}>
+                <strong>{node.id}</strong><span>{node.title || '(no title)'}</span><small>{kindLabel(node.kind)} · {num(node.degree)} neighbors</small>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </aside>
+    </div>
+    <div class="sr-only" aria-live="polite">{liveMessage}</div>
+  {/if}
+</section>
+
+<style>
+  .graph-explorer { min-width: 0; }
+  .graph-intro { max-width: 760px; margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .graph-stats { display: flex; flex-wrap: wrap; gap: 22px; margin: 0; }
+  .graph-stats div { min-width: 76px; }
+  .graph-stats dt { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; }
+  .graph-stats dd { margin: 3px 0 0; font: 650 17px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .graph-state { min-height: 190px; display: flex; align-items: center; justify-content: center; gap: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .graph-state div { display: grid; gap: 5px; }
+  .graph-state span:not(.graph-spinner) { color: var(--muted); font-size: 12px; }
+  .graph-spinner { width: 21px; height: 21px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: graph-spin .8s linear infinite; }
+  .graph-error { margin-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .graph-error > div { display: grid; gap: 4px; }
+  .graph-freshness { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin: 18px 0 0; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 8px; background: color-mix(in srgb, var(--accent-soft) 38%, var(--surface)); color: var(--muted); font-size: 11px; line-height: 1.55; }
+  .graph-freshness div { display: grid; gap: 3px; }
+  .graph-freshness strong { color: var(--text); font-size: 12px; }
+  .graph-freshness code, .graph-detail code, .graph-neighbor small { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .graph-freshness .text-action { flex: none; }
+  .graph-controls { display: grid; grid-template-columns: minmax(250px, 1.25fr) minmax(180px, .75fr) minmax(250px, 1fr) minmax(170px, .7fr); gap: 18px; margin-top: 16px; padding: 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .graph-controls label, .graph-controls legend { color: var(--text); font-size: 11px; font-weight: 650; }
+  .graph-controls fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .graph-search { position: relative; min-width: 0; }
+  .graph-search-box { display: flex; align-items: center; gap: 7px; padding: 0 9px; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--muted); }
+  .graph-search-box input { width: 100%; min-height: 34px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; }
+  .graph-search-box:focus-within { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
+  .graph-search-results { position: absolute; z-index: 5; top: calc(100% + 5px); left: 0; right: 0; max-height: 390px; overflow: auto; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); box-shadow: 0 10px 28px rgba(0, 0, 0, .16); }
+  .graph-search-results ul { display: grid; gap: 4px; margin: 7px 0 0; padding: 0; list-style: none; }
+  .graph-search-results button { width: 100%; display: grid; gap: 2px; padding: 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+  .graph-search-results button:hover, .graph-search-results button:focus-visible { background: var(--accent-soft); }
+  .graph-search-results button strong { font: 650 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .graph-search-results button span { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .graph-search-results button small { color: var(--muted); font-size: 10px; }
+  .helper { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  kbd { padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; background: var(--page); font: 11px ui-monospace, monospace; }
+  .graph-segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--page); }
+  .graph-segmented button { min-height: 33px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
+  .graph-segmented button.active { background: var(--accent-soft); color: var(--accent-dark); font-weight: 650; }
+  .graph-segmented small { color: var(--muted); font-size: 10px; }
+  .graph-layer-list { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 6px; }
+  .graph-layer-list label { display: inline-flex; align-items: center; gap: 5px; padding: 4px 0; cursor: pointer; font-size: 11px; }
+  .graph-layer-list small { color: var(--muted); font: 10px ui-monospace, monospace; }
+  .graph-kind-filter { display: grid; gap: 5px; margin-top: 8px; }
+  .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
+  .graph-view-controls { display: grid; align-content: start; gap: 6px; }
+  .graph-view-controls label { display: flex; justify-content: space-between; }
+  .graph-view-controls output { color: var(--muted); font: 11px ui-monospace, monospace; }
+  .graph-view-controls input { width: 100%; accent-color: var(--accent); }
+  .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }
+  .graph-stage-column { min-width: 0; }
+  .graph-stage { position: relative; height: min(67vh, 650px); min-height: 410px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background-color: var(--surface); background-image: radial-gradient(var(--line-soft) 1px, transparent 1px); background-size: 19px 19px; }
+  .graph-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+  .graph-canvas:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: -4px; }
+  .graph-overlay { position: absolute; z-index: 2; pointer-events: none; padding: 6px 9px; border: 1px solid var(--line-soft); border-radius: 5px; background: color-mix(in srgb, var(--surface) 91%, transparent); color: var(--muted); font-size: 10px; }
+  .graph-overlay-top { top: 10px; left: 10px; }
+  .graph-overlay-bottom { bottom: 10px; left: 10px; max-width: calc(100% - 120px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .graph-zoom { position: absolute; z-index: 3; top: 10px; right: 10px; display: flex; gap: 3px; }
+  .graph-zoom button { min-width: 31px; height: 31px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px; }
+  .graph-zoom-readout { position: absolute; z-index: 2; right: 12px; bottom: 12px; color: var(--muted); font: 10px ui-monospace, monospace; }
+  .graph-no-visible { margin: 12px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 12px; }
+  .graph-detail { min-width: 0; max-height: 715px; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow); }
+  .graph-detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .graph-detail-heading > div { display: grid; gap: 6px; }
+  .graph-detail h3 { margin: 10px 0 5px; color: var(--text); font-size: 17px; line-height: 1.25; }
+  .graph-detail h4 { margin: 20px 0 3px; font-size: 12px; }
+  .graph-detail h4 span { color: var(--muted); font-weight: 400; }
+  .graph-detail > code { display: block; overflow-wrap: anywhere; color: var(--accent-dark); font-size: 11px; }
+  .graph-kind-badge { display: inline-block; padding: 3px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-dark); font-size: 10px; font-weight: 650; }
+  .graph-detail-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; margin: 15px 0 0; }
+  .graph-detail-meta div:last-child { grid-column: 1 / -1; }
+  .graph-detail-meta dt { color: var(--muted); font-size: 10px; }
+  .graph-detail-meta dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: 11px; }
+  .graph-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .graph-detail-actions button { min-height: 32px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); cursor: pointer; font-size: 11px; }
+  .graph-detail-actions .primary-action { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .graph-neighbors { display: grid; gap: 4px; margin-top: 9px; }
+  .graph-neighbor { width: 100%; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--line-soft); border-radius: 5px; background: var(--page); color: var(--text); text-align: left; cursor: pointer; }
+  .graph-neighbor:hover, .graph-neighbor:focus-visible { border-color: var(--accent); background: var(--accent-soft); }
+  .graph-neighbor strong { font: 650 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .graph-neighbor span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .graph-neighbor small { color: var(--muted); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+  .text-action { padding: 0; border: 0; background: transparent; color: var(--accent-dark); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  @keyframes graph-spin { to { transform: rotate(360deg); } }
+  @media (max-width: 1150px) {
+    .graph-controls { grid-template-columns: 1fr 1fr; }
+    .graph-layout { grid-template-columns: minmax(0, 1fr) 260px; }
+  }
+  @media (max-width: 850px) {
+    .graph-layout { grid-template-columns: 1fr; }
+    .graph-detail { max-height: none; }
+    .graph-stage { height: 58vh; min-height: 360px; }
+    .graph-freshness, .graph-error { align-items: flex-start; flex-direction: column; }
+  }
+  @media (max-width: 560px) {
+    .graph-controls { grid-template-columns: 1fr; }
+    .graph-stats { gap: 14px; }
+    .graph-overlay-bottom { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .graph-spinner { animation: none; }
+    *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+  }
+</style>

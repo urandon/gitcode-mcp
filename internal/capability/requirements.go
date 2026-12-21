@@ -157,7 +157,8 @@ var adminRequirements = map[string][]string{
 	"PlanMaintenanceConflictResolution": {"admin_maintenance_conflict_resolution", "enable_cache_maintenance"}, "ApplyMaintenanceConflictResolution": {"admin_maintenance_conflict_resolution", "enable_cache_maintenance"},
 	"SearchRepositoryDocs": {"repository_docs_search"}, "PlanRepositoryDocs": {"repository_docs_plan"}, "IndexRepositoryDocs": {"repository_docs_index"},
 	"CompareSearch": {"admin_search_compare", "search_sources"}, "SmokeProvider": {"admin_provider_smoke", "rag_status"}, "PlanRAGRepair": {"admin_rag_bounded_repair", "rag_index"}, "ApplyRAGRepair": {"admin_rag_bounded_repair", "rag_index"},
-	"CancelJob": {"service_job_cancel"}, "RetryJob": {"service_jobs"},
+	"QuerySourceGraph": {"source_relationships"},
+	"CancelJob":        {"service_job_cancel"}, "RetryJob": {"service_jobs"},
 	"Caches": {"repo_status", "cache_status"}, "Jobs": {"service_jobs"}, "Maintenance": {"maintenance_status"}, "Diagnostics": {"doctor"},
 	"Observability": {"admin_service_observation", "service_observability"}, "Metrics": {"admin_service_observation", "service_metrics"}, "Events": {"admin_service_observation", "service_events"},
 	"LocalStatus": {"local_project_status"}, "LocalGet": {"local_project_get"}, "LocalList": {"local_project_list"}, "LocalHistory": {"local_project_history"}, "LocalSearch": {"local_project_search"}, "LocalMutate": {"local_project_mutate"}, "LocalIndex": {"local_project_index"},
@@ -172,6 +173,7 @@ var adminRoutes = map[string]string{
 	"POST /api/admin/v1/bindings/plan": "PlanBinding", "POST /api/admin/v1/bindings/apply": "ApplyBinding",
 	"POST /api/admin/v1/feedback/setup/plan": "PlanFeedbackSetup", "POST /api/admin/v1/feedback/setup/apply": "ApplyFeedbackSetup",
 	"POST /api/admin/v1/search/compare": "CompareSearch", "POST /api/admin/v1/rag/provider/smoke": "SmokeProvider", "POST /api/admin/v1/rag/repair/plan": "PlanRAGRepair", "POST /api/admin/v1/rag/repair/apply": "ApplyRAGRepair",
+	"POST /api/admin/v1/graph/query":                              "QuerySourceGraph",
 	"POST /api/admin/v1/repository-docs/{registration_id}/search": "SearchRepositoryDocs", "POST /api/admin/v1/repository-docs/{registration_id}/plan": "PlanRepositoryDocs", "POST /api/admin/v1/repository-docs/{registration_id}/index": "IndexRepositoryDocs",
 	"POST /api/admin/v1/jobs/{job_id}/cancel": "CancelJob", "POST /api/admin/v1/jobs/{job_id}/retry": "RetryJob",
 	"GET /api/admin/v1/caches": "Caches", "GET /api/admin/v1/caches/{cache_ref}": "Caches", "GET /api/admin/v1/caches/{cache_ref}/repositories/{repo_id...}": "Caches",
@@ -193,6 +195,7 @@ var serviceRequirements = map[string][]string{
 	"RepositoryStatus": {"repo_status"}, "AddRepository": {"repository_binding"}, "UpdateRepository": {"repository_binding"}, "SetRepositoryScopes": {"repository_binding"},
 	"ResetLiveCache": {"cache_maintenance"}, "GetBacklinks": {"source_backlinks"}, "GetSnippet": {"get_snippet"}, "GetChunkSnippet": {"get_snippet"},
 	"GetSyncStatus": {"sync_status"}, "SyncStatus": {"sync_status"}, "ResolveID": {"resolve_id"}, "ResolveLiveRepositoryBinding": {"repo_status"}, "BuildAdapterRoute": {"repo_status"}, "DiagnoseUnscopedAlias": {"repo_status"},
+	"ReadSourceGraph": {"source_relationships"},
 }
 
 func init() {

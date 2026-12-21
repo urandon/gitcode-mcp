@@ -118,6 +118,7 @@ The authenticated `/api/admin/v1` surface is an in-process transport over the co
 | `POST /feedback/setup/plan` | Deprecated compatibility endpoint; enablement plan for the already-bound build-owned destination only, not advertised as a UI control. |
 | `POST /feedback/setup/apply` | Deprecated compatibility endpoint; re-plan and apply exact build-destination enablement with durable receipts. Conflicting legacy fields or runtime retargeting are rejected; never submits an issue. |
 | `POST /search/compare` | Run the same bounded query as full-text and requested hybrid retrieval against one managed cache; never syncs or repairs. |
+| `POST /graph/query` | Read a bounded cached entity graph in `snapshot`, `summary`, `nodes`, or `edges` mode. A snapshot is capped at 10,000 nodes and 25,000 typed edges; node pages default to 500 (max 2,000) and edge pages to 1,000 (max 5,000). Invalid limits, filters, and superseded revision cursors fail with typed errors. |
 | `POST /rag/provider/smoke` | Probe configured embedding-provider/model metadata without sending cached source text. |
 | `POST /rag/repair/plan` | Inspect current namespace and generation coverage and render an explicit bounded repair effect ledger. |
 | `POST /rag/repair/apply` | Re-plan and enqueue at most the confirmed number of missing or stale chunks with an idempotency key. |
@@ -253,6 +254,7 @@ The observation UI is organized around product state rather than CLI command gro
 - **Collections** shows bounded per-kind counts and head/tail frontier evidence. A bounded tail stop is always labelled partial; only end-of-collection evidence is presented as complete.
 - **Documentation** shows repository-owned policy, exact commit or tracked-overlay authority, metadata/vector coverage, namespace, revision-set history, and daemon jobs. Initial worktree registration remains a local CLI action because the browser cannot choose or receive arbitrary absolute filesystem paths. After registration, the UI can confirm immediate HEAD/policy reconciliation, open the scoped index job for ordinary cancel/inspection controls, and search an explicit Git revision with digest-verified citations. Offline full-text becomes available from the registered Git authority even before a semantic set is published; semantic readiness is a separate signal and hybrid requests visibly fall back to lexical retrieval. The browser sends only an opaque registration id plus bounded search intent; the daemon resolves local paths from its private registry.
 - **Search status / Search Lab** first explains full-text versus hybrid readiness, then lets an operator run a bounded side-by-side experiment. Score provenance, citations, fallback, namespace/generation coverage, provider smoke, and bounded repair remain distinct actions with explicit data boundaries.
+- **Graph** shows a repository-scoped, cache-only connectivity explorer over cached entity summaries and typed relationships. It separates `mention` (extracted text), `parent`, and `milestone` (stored link) layers, keeps source → target direction visible in the entity card, and excludes self-mentions from connectivity without hiding their count. Search by stable ID or title, node-kind and edge-layer filters, keyboard canvas navigation, clickable neighbor lists, focusable entity cards, neighborhood-only scope, and zoom/pan/fit all work without a per-entity browser request. Opening the tab makes one bounded snapshot request when it fits; an explicitly labelled fallback reads bounded node/edge pages when the snapshot cap is exceeded. Freshness shows the graph revision, generated time, mention-backfill coverage, the last retained sync, and the existing Maintenance handoff; it never claims remote completeness.
 - **Activity** presents bounded structured history. **Maintenance** adds capability-derived policy, binding, and feedback-delivery workbenches: edit intent, render the effect ledger, confirm the exact plan id, and inspect receipts or CLI handoffs. Feedback shows preparation/submission separately, build-owned destination read-only, configuration conflicts, and prerequisite handoffs without destination selection or setup confirmation. Maintenance also shows canonical repository identity, aliases, legacy registration redirects, explicit conflict kinds, and the candidate plan/confirm workflow when `admin_maintenance_conflict_resolution` is enabled. **Jobs** adds URL-preserved filters and detail, retained progress, throughput/ETA where derivable, rate-limit/retry/interruption state, and explicit cancel/retry controls only where the daemon reports them safe. Durable sync detail carries the real collection and stage update time from the coordinator, plus public blocker references, so multiple same-cache waiters remain distinguishable without exposing cache or staging paths. Each list row exposes an explicit detail affordance, typed failure/collection, and the next safe action before navigation. Active backoff disables whole-job and affected-collection retry and names the exact deadline plus coalescing behavior. Its lifecycle panel exposes the effective success/diagnostic TTLs, terminal and diagnostic caps, oldest retained time, and expiry/truncation evidence. An expired job deep link is explicitly labelled not retained and explains that cache/frontier/audit state is unaffected.
 - **Diagnostics** separates current from recovered typed failures, gives fixed public-safe CLI handoffs, and shows the capability/safety catalog.
 
@@ -269,6 +271,19 @@ replace the current target or edited policy's state. An explicit unavailable
 repository, cache or registration remains unavailable until the operator selects
 a current target; it never silently falls back to another repository. Immutable
 conflict-resolution plans retain their durable key for lost-response replay.
+
+The graph endpoint is `POST /api/admin/v1/graph/query` over the shared
+`ReadSourceGraph` service contract. It is an authenticated, same-origin,
+CSRF-bound read over one managed cache; it never opens a provider client,
+loads source bodies, or mutates cache state. Its response carries a snapshot
+revision, explicit limits, counts by node kind / edge type / origin, mention
+backfill coverage, and self-mention count. A cursor is tied to the revision;
+when the cache changes, continuation is rejected and the view must restart
+from a fresh snapshot. The graph view is capability-gated by the existing
+`source_relationships` grant and is bounded to 2,000 node or 5,000 edge rows per
+request (defaults 500 and 1,000). A 10,000-node / 25,000-edge convenience
+snapshot avoids turning a normal open into a page walk; larger graphs receive a
+typed `too_large` state and continue through the bounded pages.
 
 ## Themes
 

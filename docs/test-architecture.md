@@ -297,6 +297,14 @@ paths and pixel baselines are disabled and trace mode is `off`; it generates
 and compares no raster artifact. After the browser suite, CI also scans its
 result directories and fails if any raster image, video, or Playwright trace
 archive was produced, including by a test that bypassed the shared policy.
+The Admin graph cohort adds semantic coverage for its single bounded snapshot
+request, explicit node/edge page fallback, kind/layer filters, search,
+neighbour navigation, keyboard canvas selection, ego scope, self-mention
+exclusion, freshness and capability-failure states, dark theme, and narrow
+layout. The service contract tests cover page bounds, deterministic ordering,
+cursor revision invalidation, typed filters, and parity with the target-scoped
+relationship contract; they use only sanitized local fixtures and make no
+provider calls.
 
 ## Cold-agent MCP qualification
 
