@@ -305,9 +305,12 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
-		matched, err := reader.CountSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID, Kind: req.Kind, Query: filter.Query})
-		if err != nil {
-			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+		matched := counts.Nodes
+		if req.Kind != "" || filter.Query != "" {
+			matched, err = reader.CountSourceGraphNodes(ctx, cache.SourceGraphNodeFilter{RepoID: repoID, Kind: req.Kind, Query: filter.Query})
+			if err != nil {
+				return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+			}
 		}
 		if req.Cursor != "" && offset >= matched {
 			return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor offset is outside the current graph page range"}
@@ -343,9 +346,12 @@ func (s *Service) ReadSourceGraph(ctx context.Context, req SourceGraphRequest) (
 		if err != nil {
 			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
 		}
-		matched, err := reader.CountSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID, EdgeType: req.EdgeType, Origin: req.Origin, SourceKind: req.SourceKind, SourceID: req.SourceID, TargetID: req.TargetID})
-		if err != nil {
-			return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+		matched := counts.Edges
+		if req.EdgeType != "" || req.Origin != "" || req.SourceKind != "" || req.SourceID != "" || req.TargetID != "" {
+			matched, err = reader.CountSourceGraphEdges(ctx, cache.SourceGraphEdgeFilter{RepoID: repoID, EdgeType: req.EdgeType, Origin: req.Origin, SourceKind: req.SourceKind, SourceID: req.SourceID, TargetID: req.TargetID})
+			if err != nil {
+				return SourceGraphResult{}, normalizeError(err, "source graph", repoID)
+			}
 		}
 		if req.Cursor != "" && offset >= matched {
 			return SourceGraphResult{}, ErrInvalidQuery{Field: "cursor", Message: "cursor offset is outside the current graph page range"}
