@@ -1623,6 +1623,10 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-stats')).toContainText('Self-mentions excluded1');
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
   expect(graphCalls).toEqual([{ cache_ref: 'cache-111111112222', repo_id: 'example/repo', mode: 'snapshot' }]);
+  const zoomReadout = page.locator('.graph-zoom-readout');
+  const initialZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(initialZoom);
 
   const search = page.getByLabel('Search by stable ID or title');
   await search.fill('child');
@@ -1648,6 +1652,31 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
 
   const canvas = page.locator('canvas.graph-canvas');
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  const beforeWheel = await zoomReadout.textContent();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(beforeWheel);
+  const afterWheel = await zoomReadout.textContent();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -80);
+  await page.keyboard.up('Control');
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(afterWheel);
+  const beforeGesture = await zoomReadout.textContent();
+  await page.evaluate(([x, y]) => {
+    const canvas = document.querySelector('canvas.graph-canvas')!;
+    const dispatch = (type: string, scale: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'scale', { value: scale });
+      Object.defineProperty(event, 'clientX', { value: x });
+      Object.defineProperty(event, 'clientY', { value: y });
+      canvas.dispatchEvent(event);
+    };
+    dispatch('gesturestart', 1);
+    dispatch('gesturechange', 1.4);
+    dispatch('gestureend', 1.4);
+  }, [box!.x + box!.width / 2, box!.y + box!.height / 2]);
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(beforeGesture);
   await canvas.focus();
   await canvas.press('ArrowDown');
   await expect(page.locator('.graph-explorer .sr-only')).toContainText('Candidate ISSUE-42');

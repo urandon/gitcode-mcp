@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { Search } from '@lucide/svelte';
   import { select } from 'd3-selection';
   import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
@@ -128,6 +128,8 @@
   let width = 0;
   let height = 0;
   let dpr = 1;
+  let gestureStartScale = 1;
+  let gestureStartZoom = 1;
   let drawQueued = false;
   let loadSequence = 0;
   let loadKey = '';
@@ -744,8 +746,9 @@
     if (hoveredId !== (node?.id ?? null)) hoveredId = node?.id ?? null;
   }
 
-  onMount(() => {
-    if (!canvas) return;
+  $effect(() => {
+    const currentCanvas = canvas;
+    if (!currentCanvas) return;
     zoomBehavior = zoom<HTMLCanvasElement, unknown>()
       .scaleExtent([0.03, 18])
       .on('zoom', (event) => {
@@ -753,11 +756,48 @@
         zoomPercent = Math.round(event.transform.k * 100);
         scheduleDraw();
       });
-    select(canvas).call(zoomBehavior).on('dblclick.zoom', null);
+    select(currentCanvas).call(zoomBehavior).on('dblclick.zoom', null);
     const observer = new ResizeObserver(() => resizeCanvas());
     if (stage) observer.observe(stage);
     const themeObserver = new MutationObserver(() => scheduleDraw());
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      const gesture = event as Event & { scale?: number };
+      gestureStartScale = gesture.scale || 1;
+      gestureStartZoom = transform.k;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const behavior = zoomBehavior;
+      if (!behavior) return;
+      const gesture = event as Event & { scale?: number; clientX?: number; clientY?: number };
+      const factor = (gesture.scale || 1) / gestureStartScale;
+      const rect = currentCanvas.getBoundingClientRect();
+      const point: [number, number] = [
+        gesture.clientX === undefined ? rect.width / 2 : gesture.clientX - rect.left,
+        gesture.clientY === undefined ? rect.height / 2 : gesture.clientY - rect.top,
+      ];
+      const zoom = Math.min(18, Math.max(0.03, gestureStartZoom * factor));
+      select(currentCanvas).call(behavior.scaleTo, zoom, point);
+    };
+    const onGestureEnd = (event: Event) => event.preventDefault();
+    currentCanvas.addEventListener('gesturestart', onGestureStart, { passive: false });
+    currentCanvas.addEventListener('gesturechange', onGestureChange, { passive: false });
+    currentCanvas.addEventListener('gestureend', onGestureEnd, { passive: false });
+    resizeCanvas();
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+      currentCanvas.removeEventListener('gesturestart', onGestureStart);
+      currentCanvas.removeEventListener('gesturechange', onGestureChange);
+      currentCanvas.removeEventListener('gestureend', onGestureEnd);
+      select(currentCanvas).on('.zoom', null);
+      zoomBehavior = undefined;
+    };
+  });
+
+  onMount(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -767,16 +807,15 @@
       searchInput?.select();
     };
     window.addEventListener('keydown', onKey);
-    resizeCanvas();
     return () => {
-      destroyed = true;
-      loadSequence += 1;
-      activeRequest?.abort();
       window.removeEventListener('keydown', onKey);
-      observer.disconnect();
-      themeObserver.disconnect();
-      select(canvas).on('.zoom', null);
     };
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    loadSequence += 1;
+    activeRequest?.abort();
   });
 </script>
 
