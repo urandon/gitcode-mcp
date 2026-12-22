@@ -120,6 +120,8 @@
   let searchText = $state('');
   let labelsShown = $state(0);
   let layoutMode = $state<'components' | 'force'>('components');
+  let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
+  let forceLayoutRuns = $state(0);
   let neighborLimit = $state(40);
   let liveMessage = $state('');
   let zoomPercent = $state(100);
@@ -412,12 +414,40 @@
     }
   }
 
+  function runForceLayout(): void {
+    for (const node of allNodes) {
+      node.x = Number.NaN;
+      node.y = Number.NaN;
+      node.vx = 0;
+      node.vy = 0;
+    }
+    layoutForce(allNodes, edgeList);
+    forceLayoutRuns += 1;
+    forceSnapshot = new Map(allNodes.map((node) => [node.id, { x: node.x, y: node.y }]));
+  }
+
+  function restoreForceSnapshot(): boolean {
+    if (forceSnapshot.size !== allNodes.length) return false;
+    for (const node of allNodes) {
+      const position = forceSnapshot.get(node.id);
+      if (!position) {
+        forceSnapshot = new Map();
+        return false;
+      }
+      node.x = position.x;
+      node.y = position.y;
+      node.vx = 0;
+      node.vy = 0;
+    }
+    return true;
+  }
+
   function layoutCurrentView(): void {
     if (allNodes.length === 0) return;
     if (scope === 'ego' && selectedId && byId.has(selectedId)) {
       layoutEgoRadial(selectedId);
     } else if (layoutMode === 'force') {
-      layoutForce(allNodes, edgeList);
+      if (!restoreForceSnapshot()) runForceLayout();
     } else {
       layoutComponents(visibleNodes, visibleEdges);
     }
@@ -436,6 +466,7 @@
     edgeList = [];
     byId = new Map();
     adjacency = new Map();
+    forceSnapshot = new Map();
     selectedId = null;
     hoveredId = null;
     scope = 'core';
@@ -982,7 +1013,8 @@
   });
 </script>
 
-<section class="repository-section graph-explorer" aria-labelledby="graph-title">
+<section class="repository-section graph-explorer" aria-labelledby="graph-title"
+  data-layout-mode={layoutMode} data-force-layout-runs={forceLayoutRuns}>
   <div class="section-heading">
     <div>
       <p class="section-kicker">BOUNDED CACHE GRAPH</p>
