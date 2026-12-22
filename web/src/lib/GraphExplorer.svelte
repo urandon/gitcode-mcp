@@ -716,7 +716,7 @@
   function resetKeyCandidate(): void {
     keyCandidate = -1;
     hoveredId = null;
-    if (phase === 'ready' && (layoutMode === 'components' || scope === 'ego')) {
+    if (phase === 'ready' && (layoutMode !== 'force' || scope === 'ego')) {
       void tick().then(() => {
         layoutCurrentView();
         scheduleDraw();
