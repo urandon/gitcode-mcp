@@ -174,6 +174,7 @@ var adminRoutes = map[string]string{
 	"POST /api/admin/v1/feedback/setup/plan": "PlanFeedbackSetup", "POST /api/admin/v1/feedback/setup/apply": "ApplyFeedbackSetup",
 	"POST /api/admin/v1/search/compare": "CompareSearch", "POST /api/admin/v1/rag/provider/smoke": "SmokeProvider", "POST /api/admin/v1/rag/repair/plan": "PlanRAGRepair", "POST /api/admin/v1/rag/repair/apply": "ApplyRAGRepair",
 	"POST /api/admin/v1/graph/query":                              "QuerySourceGraph",
+	"POST /api/admin/v1/graph/layout":                             "QuerySourceGraph",
 	"POST /api/admin/v1/repository-docs/{registration_id}/search": "SearchRepositoryDocs", "POST /api/admin/v1/repository-docs/{registration_id}/plan": "PlanRepositoryDocs", "POST /api/admin/v1/repository-docs/{registration_id}/index": "IndexRepositoryDocs",
 	"POST /api/admin/v1/jobs/{job_id}/cancel": "CancelJob", "POST /api/admin/v1/jobs/{job_id}/retry": "RetryJob",
 	"GET /api/admin/v1/caches": "Caches", "GET /api/admin/v1/caches/{cache_ref}": "Caches", "GET /api/admin/v1/caches/{cache_ref}/repositories/{repo_id...}": "Caches",

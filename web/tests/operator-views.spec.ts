@@ -1604,9 +1604,30 @@ function graphResponse(graph: ReturnType<typeof graphPayload>, body: Record<stri
   return { api_version: '1', result: { cache_ref: 'cache-111111112222', repo_id: 'example/repo', body, graph } };
 }
 
+async function mockGraphLayout(page: Page) {
+  await page.route('**/api/admin/v1/graph/layout', async (route) => {
+    const body = route.request().postDataJSON() as { nodes: Array<{ id: string; x: number; y: number }> };
+    const columns = Math.ceil(Math.sqrt(body.nodes.length));
+    const rows = Math.ceil(body.nodes.length / columns);
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        api_version: '1',
+        result: {
+          layout: {
+            algorithm: 'eda', cell: 42, columns, rows, twl_before: 100, twl_after: 90, swaps: 1,
+            nodes: body.nodes,
+          },
+        },
+      }),
+    });
+  });
+}
+
 test('graph explorer is a bounded semantic Admin view with keyboard and mouse interactions', async ({ page }) => {
   const graphCalls: Array<Record<string, unknown>> = [];
   await mockAdmin(page);
+  await mockGraphLayout(page);
   await page.route('**/api/admin/v1/graph/query', async (route) => {
     const body = route.request().postDataJSON();
     graphCalls.push(body);
@@ -1645,6 +1666,7 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(layoutSelect).toHaveValue('eda');
   await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'eda');
   await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Go backend');
   await layoutSelect.selectOption('force');
   await expect(layoutSelect).toHaveValue('force');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
@@ -1773,6 +1795,7 @@ test('comment collapse aggregates comment mentions into weighted edges', async (
 
 test('EDA-like layout re-runs on filters and enforces its visible-node cap', async ({ page }) => {
   await mockAdmin(page);
+  await mockGraphLayout(page);
   const manyNodes = Array.from({ length: 501 }, (_, index) => ({
     id: index < 300 ? `ISSUE-${index}` : `PR-${index}`,
     kind: index < 300 ? 'issue' : 'pull_request',

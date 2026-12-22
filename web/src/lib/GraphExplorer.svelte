@@ -4,7 +4,6 @@
   import { select } from 'd3-selection';
   import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
-  import { legalizeEdaLayout } from './edaLayout';
   import { collapseCommentGraph, COMMENT_KINDS } from './commentCollapse';
 
   interface Props {
@@ -128,6 +127,8 @@
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
   let layoutNotice = $state('');
+  let edaRequestSequence = 0;
+  let edaRequestController: AbortController | null = null;
   let collapseComments = $state(true);
   let commentStats = $state({ removed: 0, derived: 0 });
   let rawNodes: GraphNode[] = [];
@@ -465,7 +466,13 @@
     return true;
   }
 
-  function layoutEdaOverview(): void {
+  function invalidateEdaRequest(): void {
+    edaRequestSequence += 1;
+    edaRequestController?.abort();
+    edaRequestController = null;
+  }
+
+  function layoutEdaOverview(sequence: number): void {
     if (visibleNodes.length === 0) return;
     for (const node of visibleNodes) {
       node.x = Number.NaN;
@@ -474,19 +481,55 @@
       node.vy = 0;
     }
     layoutForce(visibleNodes, visibleEdges);
-    const result = legalizeEdaLayout(visibleNodes, visibleEdges, EDA_CELL);
-    if (!result) {
-      layoutNotice = 'EDA-like legalizer found no complete grid assignment; kept the Force placement.';
-      return;
-    }
-    for (const node of visibleNodes) {
-      node.vx = 0;
-      node.vy = 0;
-    }
-    layoutNotice = `EDA-like (experimental): Force placement → min-cost-flow grid legalization → TWL swaps · ${result.columns}×${result.rows} grid · TWL ${num(Math.round(result.twlBefore))} → ${num(Math.round(result.twlAfter))} · ${num(result.swaps)} swaps.`;
+    const requestNodes = visibleNodes.map((node) => ({ id: node.id, x: node.x, y: node.y }));
+    const requestEdges = visibleEdges.map((edge) => ({ source_id: edge.source_id, target_id: edge.target_id, weight: edge.weight ?? 1 }));
+    const controller = new AbortController();
+    edaRequestController = controller;
+    layoutNotice = 'EDA-like (experimental): computing the grid legalizer in the Go backend…';
+    void (async () => {
+      try {
+        const response = await fetch('/api/admin/v1/graph/layout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+          body: JSON.stringify({ cache_ref: cacheRef, repo_id: repoId, nodes: requestNodes, edges: requestEdges, cell: EDA_CELL }),
+          signal: controller.signal,
+        });
+        if (sequence !== edaRequestSequence) return;
+        const data = await response.json().catch(() => ({}));
+        if (sequence !== edaRequestSequence) return;
+        if (!response.ok) {
+          const message = (data as { error?: { message?: string } }).error?.message;
+          throw new Error(message || `Layout request failed (${response.status}).`);
+        }
+        const layout = (data as {
+          result?: { layout?: { columns: number; rows: number; twl_before: number; twl_after: number; swaps: number; nodes: Array<{ id: string; x: number; y: number }> } };
+        }).result?.layout;
+        if (!layout || !Array.isArray(layout.nodes) || layout.nodes.length !== requestNodes.length) {
+          throw new Error('The layout response was incomplete.');
+        }
+        for (const point of layout.nodes) {
+          const node = byId.get(point.id);
+          if (!node) throw new Error('The layout response named an entity outside the visible graph.');
+          node.x = point.x;
+          node.y = point.y;
+          node.vx = 0;
+          node.vy = 0;
+        }
+        layoutNotice = `EDA-like (experimental) · Go backend: Force placement → min-cost-flow grid legalization → TWL swaps · ${layout.columns}×${layout.rows} grid · TWL ${num(Math.round(layout.twl_before))} → ${num(Math.round(layout.twl_after))} · ${num(layout.swaps)} swaps.`;
+        scheduleDraw();
+        fitView();
+      } catch (error) {
+        if (sequence !== edaRequestSequence || controller.signal.aborted) return;
+        const message = error instanceof Error ? error.message : String(error);
+        layoutNotice = `EDA-like Go backend request failed: ${message} Kept the Force placement.`;
+      } finally {
+        if (edaRequestController === controller) edaRequestController = null;
+      }
+    })();
   }
 
   function layoutCurrentView(): void {
+    invalidateEdaRequest();
     if (allNodes.length === 0) return;
     layoutNotice = '';
     if (scope === 'ego' && selectedId && byId.has(selectedId)) {
@@ -498,7 +541,7 @@
         layoutNotice = `EDA-like prototype supports up to ${num(EDA_NODE_LIMIT)} visible nodes; showing Force instead. Narrow the scope or filter the graph.`;
         if (!restoreForceSnapshot()) runForceLayout();
       } else {
-        layoutEdaOverview();
+        layoutEdaOverview(edaRequestSequence);
       }
     } else {
       layoutComponents(visibleNodes, visibleEdges);
@@ -506,6 +549,7 @@
   }
 
   async function loadGraph(sequence: number, attempt = 0): Promise<void> {
+    invalidateEdaRequest();
     activeRequest?.abort();
     const controller = new AbortController();
     activeRequest = controller;
@@ -629,6 +673,7 @@
   function selectNode(id: string, moveView = false): void {
     const node = byId.get(id);
     if (!node) return;
+    invalidateEdaRequest();
     const previousScope = scope;
     const previousKindFilter = kindFilter;
     if (scope === 'core' && !CORE_KINDS.has(node.kind)) scope = 'all';
@@ -651,6 +696,7 @@
   }
 
   function clearSelection(): void {
+    invalidateEdaRequest();
     selectedId = null;
     hoveredId = null;
     keyCandidate = -1;
@@ -665,6 +711,7 @@
   }
 
   function setScope(next: 'core' | 'all' | 'ego'): void {
+    invalidateEdaRequest();
     scope = next;
     hoveredId = null;
     keyCandidate = -1;
@@ -678,6 +725,7 @@
 
   function toggleEgo(): void {
     if (!selectedNode) return;
+    invalidateEdaRequest();
     if (scope === 'ego') scope = CORE_KINDS.has(selectedNode.kind) ? 'core' : 'all';
     else scope = 'ego';
     neighborLimit = 40;
@@ -693,6 +741,7 @@
   }
 
   function resetView(): void {
+    invalidateEdaRequest();
     selectedId = null;
     hoveredId = null;
     keyCandidate = -1;
@@ -710,6 +759,7 @@
 
   function onLayoutModeChange(): void {
     if (phase !== 'ready') return;
+    invalidateEdaRequest();
     void tick().then(() => {
       layoutCurrentView();
       scheduleDraw();
@@ -719,6 +769,7 @@
 
   function onCollapseCommentsChange(): void {
     if (phase !== 'ready') return;
+    invalidateEdaRequest();
     hoveredId = null;
     keyCandidate = -1;
     neighborLimit = 40;
@@ -752,6 +803,7 @@
   }
 
   function resetKeyCandidate(): void {
+    invalidateEdaRequest();
     keyCandidate = -1;
     hoveredId = null;
     if (phase === 'ready' && (layoutMode !== 'force' || scope === 'ego')) {
@@ -1104,6 +1156,7 @@
   onDestroy(() => {
     destroyed = true;
     loadSequence += 1;
+    invalidateEdaRequest();
     activeRequest?.abort();
   });
 </script>

@@ -664,6 +664,7 @@ func (m Manager) Run(ctx context.Context) error {
 		ApplyFeedbackSetup:                 adminControls.ApplyFeedbackSetup,
 		CompareSearch:                      adminControls.CompareSearch,
 		QuerySourceGraph:                   adminControls.QuerySourceGraph,
+		LayoutSourceGraph:                  adminControls.LayoutSourceGraph,
 		SearchRepositoryDocs:               adminControls.SearchRepositoryDocs,
 		PlanRepositoryDocs:                 adminControls.PlanRepositoryDocs,
 		IndexRepositoryDocs:                adminControls.IndexRepositoryDocs,

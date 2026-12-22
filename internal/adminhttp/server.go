@@ -77,6 +77,7 @@ type Config struct {
 	ApplyFeedbackSetup                 FeedbackSetupProvider
 	CompareSearch                      SearchCompareProvider
 	QuerySourceGraph                   SourceGraphQueryProvider
+	LayoutSourceGraph                  SourceGraphLayoutProvider
 	SearchRepositoryDocs               RepositoryDocsSearchProvider
 	PlanRepositoryDocs                 RepositoryDocsPlanProvider
 	IndexRepositoryDocs                RegistrationControlProvider
@@ -242,6 +243,7 @@ func (c *Controller) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/v1/feedback/setup/apply", c.applyFeedbackSetup)
 	mux.HandleFunc("POST /api/admin/v1/search/compare", c.compareSearch)
 	mux.HandleFunc("POST /api/admin/v1/graph/query", c.querySourceGraph)
+	mux.HandleFunc("POST /api/admin/v1/graph/layout", c.layoutSourceGraph)
 	mux.HandleFunc("POST /api/admin/v1/repository-docs/{registration_id}/search", c.searchRepositoryDocs)
 	mux.HandleFunc("POST /api/admin/v1/repository-docs/{registration_id}/plan", c.planRepositoryDocs)
 	mux.HandleFunc("POST /api/admin/v1/repository-docs/{registration_id}/index", c.indexRepositoryDocs)
