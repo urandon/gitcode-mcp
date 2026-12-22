@@ -5,6 +5,7 @@
   import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
   import { legalizeEdaLayout } from './edaLayout';
+  import { collapseCommentGraph, COMMENT_KINDS } from './commentCollapse';
 
   interface Props {
     cacheRef: string;
@@ -45,6 +46,7 @@
     source_kind: string;
     edge_type: string;
     origin: string;
+    weight?: number;
   }
 
   interface GraphPayload {
@@ -126,6 +128,10 @@
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
   let layoutNotice = $state('');
+  let collapseComments = $state(true);
+  let commentStats = $state({ removed: 0, derived: 0 });
+  let rawNodes: GraphNode[] = [];
+  let rawEdges: GraphEdge[] = [];
   let neighborLimit = $state(40);
   let liveMessage = $state('');
   let zoomPercent = $state(100);
@@ -160,7 +166,8 @@
     const keys = Object.keys(layers);
     return [...LAYER_ORDER.filter((name) => keys.includes(name)), ...keys.filter((name) => !LAYER_ORDER.includes(name)).sort()];
   });
-  let kindOptions = $derived(payload?.counts.nodes_by_kind ?? []);
+  let kindOptions = $derived((payload?.counts.nodes_by_kind ?? []).filter((option) =>
+    !collapseComments || !COMMENT_KINDS.has(option.name)));
   let coreCount = $derived(allNodes.filter((node) => CORE_KINDS.has(node.kind)).length);
   let searchResults = $derived.by(() => {
     const query = searchText.trim().toLowerCase();
@@ -222,7 +229,11 @@
 
   function relationLabel(edge: GraphEdge, direction: 'in' | 'out'): string {
     const relation = direction === 'out' ? 'outgoing' : 'incoming';
-    const origin = edge.origin === 'extracted_text' ? 'extracted text' : 'stored link';
+    const origin = edge.origin === 'extracted_text'
+      ? 'extracted text'
+      : edge.origin === 'comment_collapsed'
+        ? `collapsed comment${edge.weight && edge.weight > 1 ? ` ×${edge.weight}` : ''}`
+        : 'stored link';
     return `${relation} ${edge.edge_type} · ${origin}`;
   }
 
@@ -249,8 +260,9 @@
     return (data as { result?: { graph?: GraphPayload } }).result?.graph as GraphPayload;
   }
 
-  function installGraph(data: GraphPayload): void {
-    const nodes = (data.nodes ?? []).map((node) => ({
+  function rebuildGraphView(): void {
+    const rebuilt = collapseCommentGraph(rawNodes, rawEdges, collapseComments);
+    const nodes = rebuilt.nodes.map((node) => ({
       ...node,
       degree: 0,
       uniqueNeighborDegree: 0,
@@ -268,7 +280,7 @@
     for (const node of nodes) links.set(node.id, []);
     const neighbors = new Map<string, Set<string>>();
     for (const node of nodes) neighbors.set(node.id, new Set());
-    for (const edge of data.edges ?? []) {
+    for (const edge of rebuilt.edges) {
       const source = map.get(edge.source_id);
       const target = map.get(edge.target_id);
       if (!source || !target) continue;
@@ -292,17 +304,24 @@
       node.uniqueNeighborDegree = neighbors.get(node.id)?.size ?? 0;
       node.radius = Math.min(26, 2.8 + Math.sqrt(node.degree) * 1.05);
     }
-    payload = data;
     allNodes = nodes;
-    edgeList = data.edges ?? [];
+    edgeList = rebuilt.edges;
     byId = map;
     adjacency = links;
+    commentStats = { removed: rebuilt.removedComments, derived: rebuilt.derivedEdges };
+  }
+
+  function installGraph(data: GraphPayload): void {
+    payload = data;
+    rawNodes = data.nodes ?? [];
+    rawEdges = data.edges ?? [];
     layers = Object.fromEntries(
       Object.keys(layers)
         .concat(data.counts.edges_by_type.map((facet) => facet.name))
         .filter((name, index, names) => names.indexOf(name) === index)
         .map((name) => [name, layers[name] ?? true]),
     );
+    rebuildGraphView();
   }
 
   function layoutForce(nodes: DrawNode[], edges: GraphEdge[]): void {
@@ -698,6 +717,25 @@
     });
   }
 
+  function onCollapseCommentsChange(): void {
+    if (phase !== 'ready') return;
+    hoveredId = null;
+    keyCandidate = -1;
+    neighborLimit = 40;
+    if (kindFilter && COMMENT_KINDS.has(kindFilter)) kindFilter = '';
+    if (selectedId && COMMENT_KINDS.has(byId.get(selectedId)?.kind ?? '')) {
+      selectedId = null;
+      if (scope === 'ego') scope = 'core';
+    }
+    rebuildGraphView();
+    forceSnapshot = new Map();
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
+  }
+
   function chooseSearchResult(id: string): void {
     selectNode(id, true);
     searchText = '';
@@ -857,6 +895,30 @@
       context.stroke();
     }
     context.setLineDash([]);
+    context.globalAlpha = 1;
+
+    const weightedComments = new Map<number, GraphEdge[]>();
+    for (const edge of visibleEdges) {
+      if (edge.origin !== 'comment_collapsed' || (edge.weight ?? 1) <= 1) continue;
+      const bucket = Math.min(8, Math.ceil(Math.log2(edge.weight ?? 1)));
+      const group = weightedComments.get(bucket);
+      if (group) group.push(edge);
+      else weightedComments.set(bucket, [edge]);
+    }
+    for (const [bucket, group] of weightedComments) {
+      context.beginPath();
+      for (const edge of group) {
+        const source = byId.get(edge.source_id);
+        const target = byId.get(edge.target_id);
+        if (!source || !target) continue;
+        context.moveTo(source.x, source.y);
+        context.lineTo(target.x, target.y);
+      }
+      context.globalAlpha = 0.4;
+      context.strokeStyle = EDGE_COLORS.mention;
+      context.lineWidth = Math.max(0.75, (0.55 + bucket * 0.35) / k);
+      context.stroke();
+    }
     context.globalAlpha = 1;
 
     if (selectedId) {
@@ -1122,7 +1184,7 @@
           <button type="button" class:active={scope === 'core'} aria-pressed={scope === 'core'} onclick={() => setScope('core')}>Core <small>{num(coreCount)}</small></button>
           <button type="button" class:active={scope === 'all'} aria-pressed={scope === 'all'} onclick={() => setScope('all')}>All <small>{num(allNodes.length)}</small></button>
         </div>
-        <p class="helper">{scope === 'core' ? 'Issue, pull request, and milestone nodes.' : scope === 'ego' ? 'Selected entity and its enabled-layer neighbors.' : 'All cached sources, including comments, wiki, and labels.'}</p>
+        <p class="helper">{scope === 'core' ? 'Issue, pull request, and milestone nodes.' : scope === 'ego' ? 'Selected entity and its enabled-layer neighbors.' : collapseComments ? 'All cached sources except comment nodes; comment mentions become weighted edges.' : 'All cached sources, including comments, wiki, and labels.'}</p>
       </fieldset>
 
       <fieldset class="graph-filters">
@@ -1144,6 +1206,13 @@
       </fieldset>
 
       <div class="graph-view-controls">
+        <label class="graph-collapse-toggle">
+          <input type="checkbox" bind:checked={collapseComments} onchange={onCollapseCommentsChange} />
+          <span>Collapse comments into weighted edges</span>
+        </label>
+        {#if collapseComments}
+          <p class="helper">{num(commentStats.removed)} comment nodes → {num(commentStats.derived)} weighted edges</p>
+        {/if}
         <label class="graph-layout-picker" for="graph-layout-mode">Overview layout
           <select id="graph-layout-mode" bind:value={layoutMode} onchange={onLayoutModeChange}>
             <option value="force">Force (d3, default)</option>
@@ -1174,7 +1243,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
@@ -1281,6 +1350,7 @@
   .graph-kind-filter { display: grid; gap: 5px; margin-top: 8px; }
   .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }
+  .graph-collapse-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); font-size: 11px; font-weight: 650; }
   .graph-layout-picker { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
   .graph-layout-picker select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }

@@ -1630,7 +1630,7 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-view-controls output')).toHaveCount(0);
   await expect(page.locator('.graph-view-controls')).not.toContainText('Labels in view');
   await page.locator('.graph-scope button').filter({ hasText: 'All' }).click();
-  await expect(page.locator('.graph-overlay-top')).toHaveText('4 nodes · 2 edges visible');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
   await page.locator('.graph-scope button').filter({ hasText: 'Core' }).click();
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
@@ -1664,7 +1664,7 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-detail h3')).toHaveText('Graph root');
   await expect(page.locator('.graph-detail')).toContainText('incoming mention · extracted text');
   await page.getByRole('button', { name: 'Show neighborhood' }).click();
-  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
   await page.getByRole('button', { name: 'Exit neighborhood' }).click();
   await page.getByLabel('Node kind').selectOption('issue');
   await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
@@ -1725,6 +1725,50 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await page.getByRole('button', { name: 'Open maintenance controls' }).click();
   await expect(page).toHaveURL(/view=Maintenance/);
   expect(graphCalls).toHaveLength(1);
+});
+
+test('comment collapse aggregates comment mentions into weighted edges', async ({ page }) => {
+  await mockAdmin(page);
+  const comment = { id: 'ISSUECOMMENT-42-2', kind: 'issue_comment', title: 'Graph second reply', status: 'open', path: 'issues/42/comments/2.md' };
+  const extras = [
+    { source_id: 'ISSUECOMMENT-42-1', target_id: 'ISSUE-43', source_kind: 'issue_comment', edge_type: 'mention', origin: 'extracted_text' },
+    { source_id: 'ISSUECOMMENT-42-2', target_id: 'ISSUE-42', source_kind: 'issue_comment', edge_type: 'parent', origin: 'stored_link' },
+    { source_id: 'ISSUECOMMENT-42-2', target_id: 'ISSUE-43', source_kind: 'issue_comment', edge_type: 'mention', origin: 'extracted_text' },
+  ];
+  const payload = {
+    ...graphPayload(),
+    nodes: [...graphNodes, comment],
+    edges: [...graphEdges, ...extras],
+    counts: {
+      ...graphCounts,
+      nodes: 5,
+      edges: 6,
+      nodes_by_kind: [{ name: 'issue', count: 2 }, { name: 'pull_request', count: 1 }, { name: 'issue_comment', count: 2 }],
+      edges_by_type: [{ name: 'mention', count: 4 }, { name: 'parent', count: 2 }],
+      edges_by_origin: [{ name: 'extracted_text', count: 4 }, { name: 'stored_link', count: 2 }],
+    },
+  };
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(payload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  const collapse = page.getByRole('checkbox', { name: 'Collapse comments into weighted edges' });
+  await expect(collapse).toBeChecked();
+  await expect(page.locator('#graph-kind option').filter({ hasText: 'issue comment' })).toHaveCount(0);
+  await page.getByLabel('Search by stable ID or title').fill('root');
+  await page.getByRole('region', { name: 'Search results' }).getByRole('button', { name: /Select ISSUE-42, issue, Graph root/ }).click();
+  await expect(page.locator('.graph-detail')).toContainText('collapsed comment ×2');
+  await collapse.uncheck();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await page.locator('.graph-scope button').filter({ hasText: 'All' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('5 nodes · 5 edges visible');
+  await expect(page.locator('#graph-kind option').filter({ hasText: 'issue comment' })).toHaveCount(1);
+  await collapse.check();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  await expect(page.locator('.graph-detail')).toContainText('collapsed comment ×2');
 });
 
 test('EDA-like layout re-runs on filters and enforces its visible-node cap', async ({ page }) => {
