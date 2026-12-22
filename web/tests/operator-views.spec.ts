@@ -1623,6 +1623,12 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(page.locator('.graph-stats')).toContainText('Self-mentions excluded1');
   await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
   expect(graphCalls).toEqual([{ cache_ref: 'cache-111111112222', repo_id: 'example/repo', mode: 'snapshot' }]);
+  const layoutSelect = page.getByLabel('Overview layout');
+  await expect(layoutSelect).toHaveValue('components');
+  await layoutSelect.selectOption('force');
+  await expect(layoutSelect).toHaveValue('force');
+  await layoutSelect.selectOption('components');
+  await expect(layoutSelect).toHaveValue('components');
   const zoomReadout = page.locator('.graph-zoom-readout');
   const initialZoom = await zoomReadout.textContent();
   await page.getByRole('button', { name: 'Zoom in' }).click();

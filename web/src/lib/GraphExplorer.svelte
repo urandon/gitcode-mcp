@@ -98,6 +98,8 @@
   const PAGED_NODE_LIMIT = 2000;
   const PAGED_EDGE_LIMIT = 5000;
   const LABEL_LIMIT = 14;
+  const COMPONENT_CELL = 34;
+  const COMPONENT_GAP = 72;
 
   let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
 
@@ -117,6 +119,7 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelsShown = $state(0);
+  let layoutMode = $state<'components' | 'force'>('components');
   let neighborLimit = $state(40);
   let liveMessage = $state('');
   let zoomPercent = $state(100);
@@ -296,7 +299,7 @@
     );
   }
 
-  function layoutGraph(nodes: DrawNode[], edges: GraphEdge[]): void {
+  function layoutForce(nodes: DrawNode[], edges: GraphEdge[]): void {
     if (nodes.length === 0) return;
     const linkData: SimulationLinkDatum<DrawNode>[] = edges
       .filter((edge) => edge.source_id !== edge.target_id)
@@ -316,6 +319,107 @@
     for (const node of nodes) {
       if (!Number.isFinite(node.x)) node.x = 0;
       if (!Number.isFinite(node.y)) node.y = 0;
+    }
+  }
+
+  function layoutComponents(nodes: DrawNode[], edges: GraphEdge[]): void {
+    if (nodes.length === 0) return;
+    const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+    const neighbors = new Map<string, string[]>();
+    for (const node of nodes) neighbors.set(node.id, []);
+    for (const edge of edges) {
+      if (edge.source_id === edge.target_id) continue;
+      if (!nodeMap.has(edge.source_id) || !nodeMap.has(edge.target_id)) continue;
+      neighbors.get(edge.source_id)!.push(edge.target_id);
+      neighbors.get(edge.target_id)!.push(edge.source_id);
+    }
+    const ordered = [...nodes].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    const visited = new Set<string>();
+    const components: DrawNode[][] = [];
+    for (const seed of ordered) {
+      if (visited.has(seed.id)) continue;
+      const queue = [seed];
+      visited.add(seed.id);
+      for (let i = 0; i < queue.length; i++) {
+        const current = queue[i];
+        const next = (neighbors.get(current.id) ?? [])
+          .filter((id) => !visited.has(id))
+          .sort((left, right) => (nodeMap.get(right)?.degree ?? 0) - (nodeMap.get(left)?.degree ?? 0) || left.localeCompare(right));
+        for (const id of next) {
+          if (visited.has(id)) continue;
+          visited.add(id);
+          const node = nodeMap.get(id);
+          if (node) queue.push(node);
+        }
+      }
+      components.push(queue);
+    }
+    components.sort((a, b) => b.length - a.length || a[0].id.localeCompare(b[0].id));
+    const maxWidth = Math.max(720, Math.sqrt(nodes.length) * COMPONENT_CELL * 1.5);
+    let cursorX = 0;
+    let cursorY = 0;
+    let rowHeight = 0;
+    for (const component of components) {
+      const columns = Math.ceil(Math.sqrt(component.length));
+      const rows = Math.ceil(component.length / columns);
+      const blockWidth = Math.max(0, (columns - 1) * COMPONENT_CELL);
+      const blockHeight = Math.max(0, (rows - 1) * COMPONENT_CELL);
+      if (cursorX > 0 && cursorX + blockWidth > maxWidth) {
+        cursorX = 0;
+        cursorY += rowHeight + COMPONENT_GAP;
+        rowHeight = 0;
+      }
+      for (let i = 0; i < component.length; i++) {
+        component[i].x = cursorX + (i % columns) * COMPONENT_CELL;
+        component[i].y = cursorY + Math.floor(i / columns) * COMPONENT_CELL;
+      }
+      cursorX += blockWidth + COMPONENT_GAP;
+      rowHeight = Math.max(rowHeight, blockHeight);
+    }
+    let centerX = 0;
+    let centerY = 0;
+    for (const node of nodes) {
+      centerX += node.x;
+      centerY += node.y;
+    }
+    centerX /= nodes.length;
+    centerY /= nodes.length;
+    for (const node of nodes) {
+      node.x -= centerX;
+      node.y -= centerY;
+    }
+  }
+
+  function layoutEgoRadial(centerId: string): void {
+    const center = byId.get(centerId);
+    if (!center) return;
+    center.x = 0;
+    center.y = 0;
+    const neighbors = visibleNodes
+      .filter((node) => node.id !== centerId)
+      .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    let radius = 120;
+    let ring = 0;
+    for (let start = 0; start < neighbors.length; ring += 1, radius += 56) {
+      const capacity = Math.max(12, Math.floor((2 * Math.PI * radius) / 36));
+      const count = Math.min(capacity, neighbors.length - start);
+      for (let i = 0; i < count; i++) {
+        const angle = ((i + 0.5 * ring) / count) * Math.PI * 2;
+        neighbors[start + i].x = Math.cos(angle) * radius;
+        neighbors[start + i].y = Math.sin(angle) * radius;
+      }
+      start += count;
+    }
+  }
+
+  function layoutCurrentView(): void {
+    if (allNodes.length === 0) return;
+    if (scope === 'ego' && selectedId && byId.has(selectedId)) {
+      layoutEgoRadial(selectedId);
+    } else if (layoutMode === 'force') {
+      layoutForce(allNodes, edgeList);
+    } else {
+      layoutComponents(visibleNodes, visibleEdges);
     }
   }
 
@@ -395,11 +499,11 @@
       await tick();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (sequence !== loadSequence) return;
-      layoutGraph(allNodes, edgeList);
+      if (coreCount === 0) scope = 'all';
+      layoutCurrentView();
       allNodes = [...allNodes];
       phase = 'ready';
       progress = '';
-      if (coreCount === 0) scope = 'all';
       await tick();
       resizeCanvas();
       fitView();
@@ -442,6 +546,8 @@
   function selectNode(id: string, moveView = false): void {
     const node = byId.get(id);
     if (!node) return;
+    const previousScope = scope;
+    const previousKindFilter = kindFilter;
     if (scope === 'core' && !CORE_KINDS.has(node.kind)) scope = 'all';
     if (kindFilter && node.kind !== kindFilter) kindFilter = '';
     selectedId = id;
@@ -449,8 +555,16 @@
     keyCandidate = -1;
     neighborLimit = 40;
     liveMessage = `Selected ${node.id}: ${node.title}`;
-    if (moveView) void tick().then(() => zoomToNode(node));
-    else if (scope === 'ego') void tick().then(fitView);
+    if (scope === 'ego' || scope !== previousScope || kindFilter !== previousKindFilter) {
+      void tick().then(() => {
+        layoutCurrentView();
+        scheduleDraw();
+        if (moveView && scope !== 'ego') zoomToNode(node);
+        else fitView();
+      });
+    } else if (moveView) {
+      void tick().then(() => zoomToNode(node));
+    }
   }
 
   function clearSelection(): void {
@@ -460,7 +574,11 @@
     neighborLimit = 40;
     if (scope === 'ego') scope = 'core';
     liveMessage = 'Selection cleared.';
-    void tick().then(fitView);
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
   }
 
   function setScope(next: 'core' | 'all' | 'ego'): void {
@@ -468,7 +586,11 @@
     hoveredId = null;
     keyCandidate = -1;
     if (next === 'core' && selectedNode && !CORE_KINDS.has(selectedNode.kind)) selectedId = null;
-    void tick().then(fitView);
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
   }
 
   function toggleEgo(): void {
@@ -480,7 +602,11 @@
     liveMessage = scope === 'ego'
       ? `Showing the neighborhood of ${selectedNode.id}.`
       : 'Returned to the previous scope.';
-    void tick().then(fitView);
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
   }
 
   function resetView(): void {
@@ -492,7 +618,20 @@
     layers = Object.fromEntries(layerNames.map((name) => [name, true]));
     neighborLimit = 40;
     liveMessage = 'Graph filters reset.';
-    void tick().then(fitView);
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
+  }
+
+  function onLayoutModeChange(): void {
+    if (phase !== 'ready') return;
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
   }
 
   function chooseSearchResult(id: string): void {
@@ -513,6 +652,13 @@
   function resetKeyCandidate(): void {
     keyCandidate = -1;
     hoveredId = null;
+    if (phase === 'ready' && (layoutMode === 'components' || scope === 'ego')) {
+      void tick().then(() => {
+        layoutCurrentView();
+        scheduleDraw();
+        fitView();
+      });
+    }
   }
 
   function onCanvasKeyDown(event: KeyboardEvent): void {
@@ -935,6 +1081,12 @@
       <div class="graph-view-controls">
         <span class="graph-label-summary">Labels in view <output aria-live="polite">{labelsShown}</output></span>
         <p class="helper">Automatic: up to {LABEL_LIMIT} non-overlapping labels inside this viewport. Selected and hovered entities get priority, then highest-degree visible entities. Zoom or pan recalculates the selection.</p>
+        <label class="graph-layout-picker" for="graph-layout-mode">Overview layout
+          <select id="graph-layout-mode" bind:value={layoutMode} onchange={onLayoutModeChange}>
+            <option value="components">Components + BFS</option>
+            <option value="force">Force (d3)</option>
+          </select>
+        </label>
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
       </div>
     </div>
@@ -957,7 +1109,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. Positions are a one-shot d3-force heuristic (link attraction, many-body repulsion, center/axis pull), not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The overview layout packs weak components as deterministic BFS-ordered grids; the neighborhood view puts the selected entity at the center with its neighbors on radial rings. The optional Force overview is a one-shot d3-force heuristic. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
@@ -1065,6 +1217,8 @@
   .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }
   .graph-label-summary { display: flex; justify-content: space-between; gap: 8px; color: var(--text); font-size: 11px; font-weight: 650; }
+  .graph-layout-picker { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
+  .graph-layout-picker select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls output { color: var(--muted); font: 11px ui-monospace, monospace; }
   .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }
   .graph-stage-column { min-width: 0; }
