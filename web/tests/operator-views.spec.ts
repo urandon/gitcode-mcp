@@ -1816,7 +1816,7 @@ test('comment collapse aggregates comment mentions into weighted edges', async (
 test('EDA-like layout re-runs on filters and enforces its visible-node cap', async ({ page }) => {
   await mockAdmin(page);
   await mockGraphLayout(page);
-  const manyNodes = Array.from({ length: 501 }, (_, index) => ({
+  const manyNodes = Array.from({ length: 2001 }, (_, index) => ({
     id: index < 300 ? `ISSUE-${index}` : `PR-${index}`,
     kind: index < 300 ? 'issue' : 'pull_request',
     title: `EDA sample ${index}`,
@@ -1825,10 +1825,10 @@ test('EDA-like layout re-runs on filters and enforces its visible-node cap', asy
   }));
   const manyCounts = {
     ...graphCounts,
-    nodes: 501,
+    nodes: 2001,
     edges: 0,
     self_mentions: 0,
-    nodes_by_kind: [{ name: 'issue', count: 300 }, { name: 'pull_request', count: 201 }],
+    nodes_by_kind: [{ name: 'issue', count: 300 }, { name: 'pull_request', count: 1701 }],
     edges_by_type: [],
     edges_by_origin: [],
   };
@@ -1839,17 +1839,17 @@ test('EDA-like layout re-runs on filters and enforces its visible-node cap', asy
   await page.goto('/?view=Caches');
   await page.getByRole('button', { name: /Example repository/ }).click();
   await page.getByRole('tab', { name: 'Graph' }).click();
-  await expect(page.locator('.graph-overlay-top')).toHaveText('501 nodes · 0 edges visible');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2,001 nodes · 0 edges visible');
   const layoutSelect = page.getByLabel('Overview layout');
   await layoutSelect.selectOption('eda');
-  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 500 visible nodes; showing Force instead');
+  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 2,000 visible nodes; showing Force instead');
   await page.getByLabel('Node kind').selectOption('issue');
   await expect(page.locator('.graph-overlay-top')).toHaveText('300 nodes · 0 edges visible');
   await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
   await expect(page.locator('.graph-layout-notice')).toContainText('18×17 grid');
   await page.getByLabel('Node kind').selectOption('');
-  await expect(page.locator('.graph-overlay-top')).toHaveText('501 nodes · 0 edges visible');
-  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 500 visible nodes; showing Force instead');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2,001 nodes · 0 edges visible');
+  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 2,000 visible nodes; showing Force instead');
 });
 
 test('graph explorer falls back to bounded node and edge pages when snapshot state is too_large', async ({ page }) => {

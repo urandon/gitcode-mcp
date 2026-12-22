@@ -103,7 +103,7 @@
   const COMPONENT_CELL = 34;
   const COMPONENT_GAP = 72;
   const EDA_CELL = 42;
-  const EDA_NODE_LIMIT = 500;
+  const EDA_NODE_LIMIT = 2000;
 
   let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
 

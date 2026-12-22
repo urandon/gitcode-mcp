@@ -41,7 +41,7 @@ func (c *Controller) layoutSourceGraph(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "The layout request is not valid.", "Send a bounded visible graph; the prototype accepts at most 500 nodes.")
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "The layout request is not valid.", "Send a bounded visible graph; the prototype accepts at most 2,000 nodes.")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {

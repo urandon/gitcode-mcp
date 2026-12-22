@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"math"
+
+	ap "github.com/ryanjoneil/ap"
+	"github.com/ryanjoneil/ap/lsap"
 )
 
 const (
@@ -40,13 +43,6 @@ type Result struct {
 	TWLAfter  float64 `json:"twl_after"`
 	Swaps     int     `json:"swaps"`
 	Nodes     []Node  `json:"nodes"`
-}
-
-type flowEdge struct {
-	to       int
-	reverse  int
-	capacity int
-	cost     float64
 }
 
 type candidate struct {
@@ -111,23 +107,15 @@ func nearestCells(idealX, idealY float64, columns, rows, limit int) []candidate 
 	return candidates
 }
 
-func minCostAssignment(ctx context.Context, nodes []Node, columns, rows, candidateLimit int) ([]int, bool, error) {
-	count := len(nodes)
+// minCostAssignmentFast expresses the same nearest-grid assignment as a
+// sparse LSAP and delegates it to the vendored Hungarian solver. The library
+// requires a square problem, so unused cells become zero-cost dummy rows.
+func minCostAssignmentFast(ctx context.Context, nodes []Node, columns, rows, candidateLimit int) ([]int, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	count := len(nodes)
 	cellCount := columns * rows
-	source := 0
-	nodeOffset := 1
-	cellOffset := nodeOffset + count
-	sink := cellOffset + cellCount
-	vertexCount := sink + 1
-	graph := make([][]flowEdge, vertexCount)
-	addEdge := func(from, to, capacity int, cost float64) {
-		graph[from] = append(graph[from], flowEdge{to: to, reverse: len(graph[to]), capacity: capacity, cost: cost})
-		graph[to] = append(graph[to], flowEdge{to: from, reverse: len(graph[from]) - 1, capacity: 0, cost: -cost})
-	}
-
 	minX, maxX := math.Inf(1), math.Inf(-1)
 	minY, maxY := math.Inf(1), math.Inf(-1)
 	for _, node := range nodes {
@@ -141,13 +129,8 @@ func minCostAssignment(ctx context.Context, nodes []Node, columns, rows, candida
 	if spanY == 0 {
 		spanY = 1
 	}
+	edges := make([]ap.Edge[int64], 0, count*candidateLimit+(cellCount-count)*cellCount)
 	for i, node := range nodes {
-		if i%64 == 0 {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
-		}
-		addEdge(source, nodeOffset+i, 1, 0)
 		idealX, idealY := 0.0, 0.0
 		if columns > 1 {
 			idealX = (node.X - minX) / spanX * float64(columns-1)
@@ -156,133 +139,34 @@ func minCostAssignment(ctx context.Context, nodes []Node, columns, rows, candida
 			idealY = (node.Y - minY) / spanY * float64(rows-1)
 		}
 		for _, option := range nearestCells(idealX, idealY, columns, rows, candidateLimit) {
-			addEdge(nodeOffset+i, cellOffset+option.cell, 1, option.cost)
+			edges = append(edges, ap.Edge[int64]{U: i, V: option.cell, Cost: int64(math.Round(option.cost * 1e6))})
 		}
 	}
-	for cell := 0; cell < cellCount; cell++ {
-		addEdge(cellOffset+cell, sink, 1, 0)
+	for row := count; row < cellCount; row++ {
+		for column := 0; column < cellCount; column++ {
+			edges = append(edges, ap.Edge[int64]{U: row, V: column, Cost: 0})
+		}
 	}
-
-	potentials := make([]float64, vertexCount)
-	distance := make([]float64, vertexCount)
-	previousVertex := make([]int, vertexCount)
-	previousEdge := make([]int, vertexCount)
-	type heapItem struct {
-		distance float64
-		vertex   int
+	solver, err := lsap.NewSparse[int64](cellCount, edges)
+	if err != nil {
+		return nil, false, err
 	}
-	items := make([]heapItem, 0, vertexCount)
-	pushItem := func(item heapItem) {
-		items = append(items, item)
-		index := len(items) - 1
-		for index > 0 {
-			parent := (index - 1) >> 1
-			if items[parent].distance <= item.distance {
-				break
-			}
-			items[index] = items[parent]
-			index = parent
-		}
-		items[index] = item
+	permutation, err := solver.Assign()
+	if errors.Is(err, ap.ErrInfeasible) {
+		return nil, false, nil
 	}
-	popItem := func() heapItem {
-		first := items[0]
-		last := items[len(items)-1]
-		items = items[:len(items)-1]
-		if len(items) > 0 {
-			index := 0
-			for {
-				left := index*2 + 1
-				if left >= len(items) {
-					break
-				}
-				right := left + 1
-				child := left
-				if right < len(items) && items[right].distance < items[left].distance {
-					child = right
-				}
-				if items[child].distance >= last.distance {
-					break
-				}
-				items[index] = items[child]
-				index = child
-			}
-			items[index] = last
-		}
-		return first
+	if err != nil {
+		return nil, false, err
 	}
-	flow := 0
-	for flow < count {
-		if flow%32 == 0 {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
-		}
-		for i := range distance {
-			distance[i] = math.Inf(1)
-			previousVertex[i] = -1
-		}
-		distance[source] = 0
-		items = items[:0]
-		pushItem(heapItem{distance: 0, vertex: source})
-		for len(items) > 0 {
-			current := popItem()
-			if current.distance != distance[current.vertex] {
-				continue
-			}
-			for edgeIndex := range graph[current.vertex] {
-				edge := &graph[current.vertex][edgeIndex]
-				if edge.capacity == 0 {
-					continue
-				}
-				nextDistance := current.distance + edge.cost + potentials[current.vertex] - potentials[edge.to]
-				if nextDistance < distance[edge.to]-1e-12 {
-					distance[edge.to] = nextDistance
-					previousVertex[edge.to] = current.vertex
-					previousEdge[edge.to] = edgeIndex
-					pushItem(heapItem{distance: nextDistance, vertex: edge.to})
-				}
-			}
-		}
-		if math.IsInf(distance[sink], 1) {
-			return nil, false, nil
-		}
-		for vertex := range potentials {
-			if !math.IsInf(distance[vertex], 1) {
-				potentials[vertex] += distance[vertex]
-			}
-		}
-		vertex := sink
-		for vertex != source {
-			from := previousVertex[vertex]
-			if from < 0 {
-				return nil, false, nil
-			}
-			edge := &graph[from][previousEdge[vertex]]
-			edge.capacity--
-			graph[vertex][edge.reverse].capacity++
-			vertex = from
-		}
-		flow++
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
-
 	assignment := make([]int, count)
-	for i := range assignment {
-		assignment[i] = -1
-	}
 	for i := 0; i < count; i++ {
-		for _, edge := range graph[nodeOffset+i] {
-			if edge.to < cellOffset || edge.to >= cellOffset+cellCount {
-				continue
-			}
-			if edge.capacity == 0 {
-				assignment[i] = edge.to - cellOffset
-				break
-			}
+		if permutation[i] < 0 || permutation[i] >= cellCount {
+			return nil, false, errors.New("graphlayout: sparse LSAP returned an out-of-range column")
 		}
-		if assignment[i] < 0 {
-			return nil, false, nil
-		}
+		assignment[i] = permutation[i]
 	}
 	return assignment, true, nil
 }
@@ -423,7 +307,7 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 	assigned := false
 	for attempt := 0; attempt < 4 && !assigned; attempt++ {
 		var err error
-		assignment, assigned, err = minCostAssignment(ctx, arrangement, columns, rows, candidateLimit)
+		assignment, assigned, err = minCostAssignmentFast(ctx, arrangement, columns, rows, candidateLimit)
 		if err != nil {
 			return Result{}, err
 		}
