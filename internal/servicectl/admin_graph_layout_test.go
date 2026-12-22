@@ -33,4 +33,11 @@ func TestAdminSourceGraphLayoutRunsInDaemon(t *testing.T) {
 	if !errors.As(err, &invalid) || invalid.Code != "invalid_layout_input" || invalid.Status != 400 {
 		t.Fatalf("invalid layout must be a typed Admin error, got %T %v", err, err)
 	}
+	_, err = controls.LayoutSourceGraph(context.Background(), adminhttp.SourceGraphLayoutRequest{
+		CacheRef: "cache-a", RepoID: "owner/repo",
+		Nodes: make([]graphlayout.Node, edaLayoutNodeLimit+1),
+	})
+	if !errors.As(err, &invalid) || invalid.Code != "layout_too_large" || invalid.Status != 400 {
+		t.Fatalf("over-limit layout must be a typed Admin error, got %T %v", err, err)
+	}
 }

@@ -1,6 +1,8 @@
 package graphlayout
 
 import (
+	"context"
+	"errors"
 	"math"
 	"reflect"
 	"testing"
@@ -63,6 +65,27 @@ func TestSolveEDARejectsMalformedInputs(t *testing.T) {
 	}
 	if _, err := SolveEDA([]Node{{ID: "a", X: 0, Y: 0}, {ID: "a", X: 1, Y: 1}}, nil, DefaultEDACell); err != ErrInvalidInput {
 		t.Fatalf("duplicate id: %v", err)
+	}
+	if _, err := SolveEDA([]Node{{ID: "a", X: 0, Y: 0}}, nil, 1e308); err != ErrInvalidInput {
+		t.Fatalf("unsafe cell: %v", err)
+	}
+	if _, err := SolveEDA([]Node{{ID: "a", X: 1e308, Y: 0}}, nil, DefaultEDACell); err != ErrInvalidInput {
+		t.Fatalf("unsafe coordinate: %v", err)
+	}
+	if _, err := SolveEDA([]Node{{ID: "a", X: 0, Y: 0}}, []Edge{{SourceID: "a", TargetID: "a", Weight: -1}}, DefaultEDACell); err != ErrInvalidInput {
+		t.Fatalf("negative weight: %v", err)
+	}
+	if _, err := SolveEDA(make([]Node, MaxEDANodes+1), nil, DefaultEDACell); err != ErrInvalidInput {
+		t.Fatalf("over-limit node count: %v", err)
+	}
+}
+
+func TestSolveEDAContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := SolveEDAContext(ctx, []Node{{ID: "a", X: 0, Y: 0}}, nil, DefaultEDACell)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context: %v", err)
 	}
 }
 

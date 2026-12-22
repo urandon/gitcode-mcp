@@ -1604,9 +1604,10 @@ function graphResponse(graph: ReturnType<typeof graphPayload>, body: Record<stri
   return { api_version: '1', result: { cache_ref: 'cache-111111112222', repo_id: 'example/repo', body, graph } };
 }
 
-async function mockGraphLayout(page: Page) {
+async function mockGraphLayout(page: Page, delayMs = 0) {
   await page.route('**/api/admin/v1/graph/layout', async (route) => {
     const body = route.request().postDataJSON() as { nodes: Array<{ id: string; x: number; y: number }> };
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     const columns = Math.ceil(Math.sqrt(body.nodes.length));
     const rows = Math.ceil(body.nodes.length / columns);
     await route.fulfill({
@@ -1747,6 +1748,25 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await page.getByRole('button', { name: 'Open maintenance controls' }).click();
   await expect(page).toHaveURL(/view=Maintenance/);
   expect(graphCalls).toHaveLength(1);
+});
+
+test('EDA request survives same-view node selection while pending', async ({ page }) => {
+  await mockAdmin(page);
+  await mockGraphLayout(page, 250);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON();
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await page.getByLabel('Overview layout').selectOption('eda');
+  const notice = page.locator('.graph-layout-notice');
+  await expect(notice).toContainText('computing the grid legalizer');
+  await page.locator('.graph-neighbors .graph-neighbor').first().click();
+  await expect(notice).toContainText('Go backend');
+  await expect(notice).not.toContainText('computing the grid legalizer');
 });
 
 test('comment collapse aggregates comment mentions into weighted edges', async ({ page }) => {

@@ -673,7 +673,6 @@
   function selectNode(id: string, moveView = false): void {
     const node = byId.get(id);
     if (!node) return;
-    invalidateEdaRequest();
     const previousScope = scope;
     const previousKindFilter = kindFilter;
     if (scope === 'core' && !CORE_KINDS.has(node.kind)) scope = 'all';
@@ -684,6 +683,7 @@
     neighborLimit = 40;
     liveMessage = `Selected ${node.id}: ${node.title}`;
     if (scope === 'ego' || scope !== previousScope || kindFilter !== previousKindFilter) {
+      invalidateEdaRequest();
       void tick().then(() => {
         layoutCurrentView();
         scheduleDraw();

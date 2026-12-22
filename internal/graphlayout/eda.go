@@ -3,14 +3,18 @@
 package graphlayout
 
 import (
+	"context"
 	"errors"
 	"math"
 )
 
 const (
-	DefaultEDACell = 42.0
-	MaxEDANodes    = 20000
-	MaxEDAEdges    = 60000
+	DefaultEDACell   = 42.0
+	MaxEDANodes      = 20000
+	MaxEDAEdges      = 60000
+	MaxEDAWeight     = 1000000
+	MaxEDACell       = 1000
+	MaxCoordinateAbs = 1000000
 )
 
 var ErrInvalidInput = errors.New("graphlayout: invalid EDA input")
@@ -107,8 +111,11 @@ func nearestCells(idealX, idealY float64, columns, rows, limit int) []candidate 
 	return candidates
 }
 
-func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, bool) {
+func minCostAssignment(ctx context.Context, nodes []Node, columns, rows, candidateLimit int) ([]int, bool, error) {
 	count := len(nodes)
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	cellCount := columns * rows
 	source := 0
 	nodeOffset := 1
@@ -135,6 +142,11 @@ func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, 
 		spanY = 1
 	}
 	for i, node := range nodes {
+		if i%64 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
 		addEdge(source, nodeOffset+i, 1, 0)
 		idealX, idealY := 0.0, 0.0
 		if columns > 1 {
@@ -201,6 +213,11 @@ func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, 
 	}
 	flow := 0
 	for flow < count {
+		if flow%32 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
 		for i := range distance {
 			distance[i] = math.Inf(1)
 			previousVertex[i] = -1
@@ -228,7 +245,7 @@ func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, 
 			}
 		}
 		if math.IsInf(distance[sink], 1) {
-			return nil, false
+			return nil, false, nil
 		}
 		for vertex := range potentials {
 			if !math.IsInf(distance[vertex], 1) {
@@ -239,7 +256,7 @@ func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, 
 		for vertex != source {
 			from := previousVertex[vertex]
 			if from < 0 {
-				return nil, false
+				return nil, false, nil
 			}
 			edge := &graph[from][previousEdge[vertex]]
 			edge.capacity--
@@ -264,13 +281,13 @@ func minCostAssignment(nodes []Node, columns, rows, candidateLimit int) ([]int, 
 			}
 		}
 		if assignment[i] < 0 {
-			return nil, false
+			return nil, false, nil
 		}
 	}
-	return assignment, true
+	return assignment, true, nil
 }
 
-func refineWirelength(nodes []Node, edges []Edge) int {
+func refineWirelength(ctx context.Context, nodes []Node, edges []Edge) (int, error) {
 	count := len(nodes)
 	index := make(map[string]int, count)
 	for i := range nodes {
@@ -319,6 +336,11 @@ func refineWirelength(nodes []Node, edges []Edge) int {
 	}
 	swaps := 0
 	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return swaps, err
+			}
+		}
 		left := int(random() * float64(count))
 		right := int(random() * float64(count))
 		if left == right {
@@ -335,7 +357,7 @@ func refineWirelength(nodes []Node, edges []Edge) int {
 			nodes[left].Y, nodes[right].Y = nodes[right].Y, nodes[left].Y
 		}
 	}
-	return swaps
+	return swaps, nil
 }
 
 // SolveEDA legalizes a continuous placement onto a deterministic grid using a
@@ -343,13 +365,26 @@ func refineWirelength(nodes []Node, edges []Edge) int {
 // weighted total wirelength. It returns ErrInvalidInput for malformed or
 // over-limit inputs and a non-nil error when no complete assignment exists.
 func SolveEDA(nodes []Node, edges []Edge, cell float64) (Result, error) {
+	return SolveEDAContext(context.Background(), nodes, edges, cell)
+}
+
+// SolveEDAContext is SolveEDA with cooperative cancellation for a daemon
+// request. The solver periodically checks ctx during candidate construction,
+// flow augmentation, and local swaps.
+func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float64) (Result, error) {
 	if len(nodes) > MaxEDANodes || len(edges) > MaxEDAEdges {
+		return Result{}, ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if math.IsNaN(cell) || math.IsInf(cell, 0) || cell < 0 || cell > MaxEDACell {
 		return Result{}, ErrInvalidInput
 	}
 	if len(nodes) == 0 {
 		return Result{Algorithm: "eda", Cell: cell, Nodes: []Node{}}, nil
 	}
-	if cell <= 0 {
+	if cell == 0 {
 		cell = DefaultEDACell
 	}
 	seen := make(map[string]struct{}, len(nodes))
@@ -357,13 +392,24 @@ func SolveEDA(nodes []Node, edges []Edge, cell float64) (Result, error) {
 		if node.ID == "" || math.IsNaN(node.X) || math.IsInf(node.X, 0) || math.IsNaN(node.Y) || math.IsInf(node.Y, 0) {
 			return Result{}, ErrInvalidInput
 		}
+		if math.Abs(node.X) > MaxCoordinateAbs || math.Abs(node.Y) > MaxCoordinateAbs {
+			return Result{}, ErrInvalidInput
+		}
 		if _, exists := seen[node.ID]; exists {
 			return Result{}, ErrInvalidInput
 		}
 		seen[node.ID] = struct{}{}
 	}
+	for _, edge := range edges {
+		if edge.SourceID == "" || edge.TargetID == "" || edge.Weight < 0 || edge.Weight > MaxEDAWeight {
+			return Result{}, ErrInvalidInput
+		}
+	}
 	arrangement := append([]Node(nil), nodes...)
 	before := weightedTWL(arrangement, edges)
+	if math.IsNaN(before) || math.IsInf(before, 0) {
+		return Result{}, ErrInvalidInput
+	}
 	columns := int(math.Ceil(math.Sqrt(float64(len(arrangement)))))
 	if columns < 1 {
 		columns = 1
@@ -376,7 +422,11 @@ func SolveEDA(nodes []Node, edges []Edge, cell float64) (Result, error) {
 	var assignment []int
 	assigned := false
 	for attempt := 0; attempt < 4 && !assigned; attempt++ {
-		assignment, assigned = minCostAssignment(arrangement, columns, rows, candidateLimit)
+		var err error
+		assignment, assigned, err = minCostAssignment(ctx, arrangement, columns, rows, candidateLimit)
+		if err != nil {
+			return Result{}, err
+		}
 		candidateLimit *= 2
 		if candidateLimit > columns*rows {
 			candidateLimit = columns * rows
@@ -390,14 +440,26 @@ func SolveEDA(nodes []Node, edges []Edge, cell float64) (Result, error) {
 		arrangement[i].X = (float64(cellIndex%columns) - float64(columns-1)/2) * cell
 		arrangement[i].Y = (float64(cellIndex/columns) - float64(rows-1)/2) * cell
 	}
-	swaps := refineWirelength(arrangement, edges)
+	swaps, err := refineWirelength(ctx, arrangement, edges)
+	if err != nil {
+		return Result{}, err
+	}
+	after := weightedTWL(arrangement, edges)
+	if math.IsNaN(after) || math.IsInf(after, 0) {
+		return Result{}, ErrInvalidInput
+	}
+	for _, node := range arrangement {
+		if math.IsNaN(node.X) || math.IsInf(node.X, 0) || math.IsNaN(node.Y) || math.IsInf(node.Y, 0) {
+			return Result{}, ErrInvalidInput
+		}
+	}
 	return Result{
 		Algorithm: "eda",
 		Cell:      cell,
 		Columns:   columns,
 		Rows:      rows,
 		TWLBefore: before,
-		TWLAfter:  weightedTWL(arrangement, edges),
+		TWLAfter:  after,
 		Swaps:     swaps,
 		Nodes:     arrangement,
 	}, nil
