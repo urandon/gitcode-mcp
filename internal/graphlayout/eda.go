@@ -305,7 +305,7 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 	}
 	var assignment []int
 	assigned := false
-	for attempt := 0; attempt < 4 && !assigned; attempt++ {
+	for attempt := 0; attempt < 8 && !assigned; attempt++ {
 		var err error
 		assignment, assigned, err = minCostAssignmentFast(ctx, arrangement, columns, rows, candidateLimit)
 		if err != nil {
