@@ -2,9 +2,10 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { Search } from '@lucide/svelte';
   import { select } from 'd3-selection';
-  import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
+  import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
   import { collapseCommentGraph, COMMENT_KINDS } from './commentCollapse';
+  import { convexHull, detectCommunities } from './graphCommunities';
 
   interface Props {
     cacheRef: string;
@@ -123,7 +124,9 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelsShown = $state(0);
-  let layoutMode = $state<'components' | 'force' | 'eda'>('force');
+  let layoutMode = $state<'components' | 'force' | 'eda' | 'clustered'>('force');
+  let clusterHulls: Array<{ points: Array<{ x: number; y: number }>; hue: number }> = [];
+  let clusterByNode: Map<string, number> = new Map();
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
   let layoutNotice = $state('');
@@ -416,6 +419,90 @@
     }
   }
 
+  function layoutClustered(): void {
+    if (visibleNodes.length === 0) return;
+    const communities = detectCommunities(visibleNodes.map((node) => node.id), visibleEdges, 0.2);
+    clusterByNode = communities.byId;
+    const groups: DrawNode[][] = Array.from({ length: communities.count }, () => []);
+    for (const node of visibleNodes) groups[communities.byId.get(node.id) ?? 0]?.push(node);
+    const clusters = groups
+      .map((group, id) => ({ id, group, size: group.length }))
+      .filter((cluster) => cluster.size > 0)
+      .sort((a, b) => b.size - a.size || a.id - b.id);
+    const maxWidth = Math.max(900, Math.sqrt(visibleNodes.length) * 75);
+    const anchors = new Map<number, { x: number; y: number; radius: number }>();
+    let cursorX = 0;
+    let cursorY = 0;
+    let rowHeight = 0;
+    for (const cluster of clusters) {
+      const side = Math.max(80, Math.sqrt(cluster.size) * 54);
+      if (cursorX > 0 && cursorX + side > maxWidth) {
+        cursorX = 0;
+        cursorY += rowHeight + 60;
+        rowHeight = 0;
+      }
+      anchors.set(cluster.id, { x: cursorX + side / 2, y: cursorY + side / 2, radius: side * 0.42 });
+      cursorX += side + 60;
+      rowHeight = Math.max(rowHeight, side);
+    }
+    let minAnchorX = Infinity;
+    let maxAnchorX = -Infinity;
+    let minAnchorY = Infinity;
+    let maxAnchorY = -Infinity;
+    for (const anchor of anchors.values()) {
+      minAnchorX = Math.min(minAnchorX, anchor.x - anchor.radius);
+      maxAnchorX = Math.max(maxAnchorX, anchor.x + anchor.radius);
+      minAnchorY = Math.min(minAnchorY, anchor.y - anchor.radius);
+      maxAnchorY = Math.max(maxAnchorY, anchor.y + anchor.radius);
+    }
+    const shiftX = (minAnchorX + maxAnchorX) / 2;
+    const shiftY = (minAnchorY + maxAnchorY) / 2;
+    for (const anchor of anchors.values()) {
+      anchor.x -= shiftX;
+      anchor.y -= shiftY;
+    }
+    for (const cluster of clusters) {
+      const anchor = anchors.get(cluster.id)!;
+      cluster.group.sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+      for (let i = 0; i < cluster.size; i++) {
+        const node = cluster.group[i];
+        const radius = cluster.size === 1 ? 0 : Math.sqrt((i + 0.5) / cluster.size) * anchor.radius;
+        const angle = i * 2.399963 + cluster.id * 0.73;
+        node.x = anchor.x + Math.cos(angle) * radius;
+        node.y = anchor.y + Math.sin(angle) * radius;
+        node.vx = 0;
+        node.vy = 0;
+      }
+    }
+    const anchorOf = (node: DrawNode) => anchors.get(communities.byId.get(node.id) ?? 0) ?? { x: 0, y: 0 };
+    const linkData: SimulationLinkDatum<DrawNode>[] = visibleEdges
+      .filter((edge) => communities.byId.get(edge.source_id) === communities.byId.get(edge.target_id))
+      .map((edge) => ({ source: edge.source_id, target: edge.target_id }));
+    const simulation = forceSimulation<DrawNode>(visibleNodes)
+      .stop()
+      .alphaDecay(0.1)
+      .velocityDecay(0.42)
+      .force('link', forceLink<DrawNode, SimulationLinkDatum<DrawNode>>(linkData).id((node) => node.id).distance(28).strength(0.025))
+      .force('charge', forceManyBody<DrawNode>().strength(-14).theta(0.9))
+      .force('collide', forceCollide<DrawNode>().radius((node) => Math.max(5, node.radius * 0.9)).strength(0.75).iterations(1))
+      .force('x', forceX<DrawNode>((node) => anchorOf(node).x).strength(0.42))
+      .force('y', forceY<DrawNode>((node) => anchorOf(node).y).strength(0.42))
+      .force('center', forceCenter(0, 0).strength(0.008));
+    const ticks = visibleNodes.length > 5000 ? 45 : 75;
+    for (let i = 0; i < ticks; i++) simulation.tick();
+    simulation.stop();
+    for (const node of visibleNodes) {
+      if (!Number.isFinite(node.x)) node.x = anchorOf(node).x;
+      if (!Number.isFinite(node.y)) node.y = anchorOf(node).y;
+    }
+    clusterHulls = clusters.slice(0, 24).flatMap((cluster) => {
+      if (cluster.size < 3) return [];
+      const hull = convexHull(cluster.group.map((node) => ({ x: node.x, y: node.y })));
+      return hull.length < 3 ? [] : [{ points: hull, hue: (cluster.id * 137.508) % 360 }];
+    });
+    layoutNotice = `Clustered force (experimental): ${communities.count} communities · ${num(visibleNodes.length)} nodes · ${ticks} ticks.`;
+  }
+
   function layoutEgoRadial(centerId: string): void {
     const center = byId.get(centerId);
     if (!center) return;
@@ -530,12 +617,16 @@
 
   function layoutCurrentView(): void {
     invalidateEdaRequest();
+    clusterHulls = [];
+    clusterByNode = new Map();
     if (allNodes.length === 0) return;
     layoutNotice = '';
     if (scope === 'ego' && selectedId && byId.has(selectedId)) {
       layoutEgoRadial(selectedId);
     } else if (layoutMode === 'force') {
       if (!restoreForceSnapshot()) runForceLayout();
+    } else if (layoutMode === 'clustered') {
+      layoutClustered();
     } else if (layoutMode === 'eda') {
       if (visibleNodes.length > EDA_NODE_LIMIT) {
         layoutNotice = `EDA-like prototype supports up to ${num(EDA_NODE_LIMIT)} visible nodes; showing Force instead. Narrow the scope or filter the graph.`;
@@ -925,24 +1016,39 @@
     context.translate(transform.x, transform.y);
     context.scale(k, k);
 
-    const byLayer = new Map<string, GraphEdge[]>();
-    for (const edge of visibleEdges) {
-      const group = byLayer.get(edge.edge_type);
-      if (group) group.push(edge);
-      else byLayer.set(edge.edge_type, [edge]);
-    }
-    for (const [type, group] of byLayer) {
+    for (const hull of clusterHulls) {
       context.beginPath();
-      for (const edge of group) {
+      context.moveTo(hull.points[0].x, hull.points[0].y);
+      for (let i = 1; i < hull.points.length; i++) context.lineTo(hull.points[i].x, hull.points[i].y);
+      context.closePath();
+      context.fillStyle = `hsla(${hull.hue}, 68%, 55%, 0.09)`;
+      context.strokeStyle = `hsla(${hull.hue}, 68%, 52%, 0.24)`;
+      context.lineWidth = Math.max(0.8, 1.2 / k);
+      context.fill();
+      context.stroke();
+    }
+
+    const byLayer = new Map<string, { type: string; cross: boolean; edges: GraphEdge[] }>();
+    for (const edge of visibleEdges) {
+      const cross = layoutMode === 'clustered' && clusterByNode.size > 0
+        && clusterByNode.get(edge.source_id) !== clusterByNode.get(edge.target_id);
+      const key = `${edge.edge_type}:${cross ? 'cross' : 'local'}`;
+      const group = byLayer.get(key);
+      if (group) group.edges.push(edge);
+      else byLayer.set(key, { type: edge.edge_type, cross, edges: [edge] });
+    }
+    for (const { type, cross, edges } of byLayer.values()) {
+      context.beginPath();
+      for (const edge of edges) {
         const source = byId.get(edge.source_id);
         const target = byId.get(edge.target_id);
         if (!source || !target) continue;
         context.moveTo(source.x, source.y);
         context.lineTo(target.x, target.y);
       }
-      context.globalAlpha = type === 'milestone' ? 0.6 : 0.28;
+      context.globalAlpha = cross ? 0.07 : type === 'milestone' ? 0.6 : 0.28;
       context.strokeStyle = EDGE_COLORS[type] || '#8192a8';
-      context.lineWidth = Math.max(0.55, (type === 'milestone' ? 1.15 : 0.75) / k);
+      context.lineWidth = Math.max(0.55, ((type === 'milestone' ? 1.15 : 0.75) * (cross ? 0.8 : 1)) / k);
       context.setLineDash(type === 'parent' ? [2.4 / k, 2.7 / k] : []);
       context.stroke();
     }
@@ -952,6 +1058,8 @@
     const weightedComments = new Map<number, GraphEdge[]>();
     for (const edge of visibleEdges) {
       if (edge.origin !== 'comment_collapsed' || (edge.weight ?? 1) <= 1) continue;
+      if (layoutMode === 'clustered' && clusterByNode.size > 0
+        && clusterByNode.get(edge.source_id) !== clusterByNode.get(edge.target_id)) continue;
       const bucket = Math.min(8, Math.ceil(Math.log2(edge.weight ?? 1)));
       const group = weightedComments.get(bucket);
       if (group) group.push(edge);
@@ -1269,6 +1377,7 @@
         <label class="graph-layout-picker" for="graph-layout-mode">Overview layout
           <select id="graph-layout-mode" bind:value={layoutMode} onchange={onLayoutModeChange}>
             <option value="force">Force (d3, default)</option>
+            <option value="clustered">Clustered force (experimental)</option>
             <option value="components">Components + BFS (experimental)</option>
             <option value="eda">EDA-like (experimental)</option>
           </select>
@@ -1296,7 +1405,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout. Clustered force uses Louvain local-moving communities, per-cluster packing anchors, collision, and translucent community hulls; Components + BFS packs weak components as BFS-ordered grids. The EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}

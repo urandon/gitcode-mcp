@@ -1660,6 +1660,11 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await layoutSelect.selectOption('components');
   await expect(layoutSelect).toHaveValue('components');
   await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'components');
+  await layoutSelect.selectOption('clustered');
+  await expect(layoutSelect).toHaveValue('clustered');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'clustered');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Clustered force (experimental)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('communities');
   await layoutSelect.selectOption('force');
   await expect(layoutSelect).toHaveValue('force');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
