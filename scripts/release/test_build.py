@@ -25,6 +25,7 @@ class ReleaseBuildTest(unittest.TestCase):
         shutil.copy2(REPOSITORY_ROOT / "scripts/release/build.sh", repo / "scripts/release/build.sh")
         (repo / ".gitignore").write_text("dist/\n")
         (repo / "tracked.txt").write_text("fixture source\n")
+        (repo / "LICENSE").write_text("Fixture project license\n")
         env = os.environ.copy()
         env.update({
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -170,22 +171,24 @@ class ReleaseBuildTest(unittest.TestCase):
                                           ("windows_amd64", ".zip", "gitcode-mcp.exe")):
             package = "gitcode-mcp_v9.8.7_" + target
             archive = dist / (package + extension)
-            expected = {package, package + "/README.txt", package + "/" + binary}
+            filenames = ("README.txt", "LICENSE", binary)
+            expected = {package, *(package + "/" + name for name in filenames)}
             if extension == ".tar.gz":
                 with tarfile.open(archive) as stream:
                     members = stream.getmembers()
-                    self.assertTrue(len(members) == 3 and {m.name.rstrip("/") for m in members} == expected,
+                    self.assertTrue(len(members) == len(expected) and {m.name.rstrip("/") for m in members} == expected,
                                     "Unix archive contains unexpected members")
                     self.assertEqual(stream.getmember(package + "/" + binary).mode & 0o777, 0o755,
                                      "Unix archive lost executable mode")
-                    files = {name: stream.extractfile(package + "/" + name).read() for name in ("README.txt", binary)}
+                    files = {name: stream.extractfile(package + "/" + name).read() for name in filenames}
             else:
                 with zipfile.ZipFile(archive) as stream:
-                    self.assertTrue(len(stream.infolist()) == 3 and {n.rstrip("/") for n in stream.namelist()} == expected,
+                    self.assertTrue(len(stream.infolist()) == len(expected) and {n.rstrip("/") for n in stream.namelist()} == expected,
                                     "Windows archive contains unexpected members")
-                    files = {name: stream.read(package + "/" + name) for name in ("README.txt", binary)}
+                    files = {name: stream.read(package + "/" + name) for name in filenames}
             self.assertEqual(files[binary], b"fixture executable\n", "archive changed executable bytes")
             self.assertEqual(files["README.txt"], (dist / package / "README.txt").read_bytes(), "archive changed README bytes")
+            self.assertEqual(files["LICENSE"], (repo / "LICENSE").read_bytes(), "archive changed project license bytes")
             checksum = hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name
             self.assertIn(checksum, (dist / "checksums.txt").read_text().splitlines(), "archive checksum mismatch")
 
@@ -202,6 +205,21 @@ class ReleaseBuildTest(unittest.TestCase):
                     env["COPYFILE_DISABLE"] = caller_value
                 self.command(repo, env, "bash", "scripts/release/build.sh")
                 self.assert_archive_contract(repo)
+
+    def test_builder_rejects_missing_or_empty_license(self):
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                repo, env = self.fixture()
+                license_path = repo / "LICENSE"
+                if missing:
+                    license_path.unlink()
+                else:
+                    license_path.write_text("")
+                self.commit(repo, env)
+                result = subprocess.run(["bash", "scripts/release/build.sh"], cwd=repo, env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("non-empty project LICENSE", result.stderr)
+                self.assertFalse((repo / "dist").exists(), "unlicensed archive build created artifacts")
 
     @unittest.skipUnless(sys.platform == "darwin", "native macOS copyfile qualification")
     def test_native_macos_archives_exclude_synthetic_extended_attributes(self):

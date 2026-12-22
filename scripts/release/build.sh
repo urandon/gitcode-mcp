@@ -17,6 +17,11 @@ require_clean_source() {
 }
 require_clean_source
 
+if [[ ! -s "$ROOT/LICENSE" ]]; then
+  echo "Release source must contain a non-empty project LICENSE" >&2
+  exit 1
+fi
+
 VERSION="${RELEASE_VERSION:-}"
 if [[ -z "$VERSION" ]]; then
   VERSION="$(git describe --tags --exact-match 2>/dev/null || true)"
@@ -67,9 +72,12 @@ for target in $TARGETS; do
     ./cmd/gitcode-mcp
   require_clean_source
 
+  install -m 0644 "$ROOT/LICENSE" "$PACKAGE_DIR/LICENSE"
+
   cat > "$PACKAGE_DIR/README.txt" <<README
 gitcode-mcp $VERSION
 Build-owned feedback repository: $FEEDBACK_REPOSITORY
+Project license: see LICENSE.
 
 Install:
   macOS/Linux: install -m 0755 gitcode-mcp /usr/local/bin/gitcode-mcp
