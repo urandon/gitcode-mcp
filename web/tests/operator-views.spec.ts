@@ -1641,6 +1641,13 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await layoutSelect.selectOption('force');
   await expect(layoutSelect).toHaveValue('force');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await layoutSelect.selectOption('eda');
+  await expect(layoutSelect).toHaveValue('eda');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'eda');
+  await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
+  await layoutSelect.selectOption('force');
+  await expect(layoutSelect).toHaveValue('force');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
   const zoomReadout = page.locator('.graph-zoom-readout');
   const initialZoom = await zoomReadout.textContent();
   await page.getByRole('button', { name: 'Zoom in' }).click();

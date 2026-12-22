@@ -4,6 +4,7 @@
   import { select } from 'd3-selection';
   import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
+  import { legalizeEdaLayout } from './edaLayout';
 
   interface Props {
     cacheRef: string;
@@ -100,6 +101,8 @@
   const LABEL_LIMIT = 14;
   const COMPONENT_CELL = 34;
   const COMPONENT_GAP = 72;
+  const EDA_CELL = 42;
+  const EDA_NODE_LIMIT = 500;
 
   let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
 
@@ -119,9 +122,10 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelsShown = $state(0);
-  let layoutMode = $state<'components' | 'force'>('force');
+  let layoutMode = $state<'components' | 'force' | 'eda'>('force');
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
+  let layoutNotice = $state('');
   let neighborLimit = $state(40);
   let liveMessage = $state('');
   let zoomPercent = $state(100);
@@ -442,12 +446,41 @@
     return true;
   }
 
+  function layoutEdaOverview(): void {
+    if (visibleNodes.length === 0) return;
+    for (const node of visibleNodes) {
+      node.x = Number.NaN;
+      node.y = Number.NaN;
+      node.vx = 0;
+      node.vy = 0;
+    }
+    layoutForce(visibleNodes, visibleEdges);
+    const result = legalizeEdaLayout(visibleNodes, visibleEdges, EDA_CELL);
+    if (!result) {
+      layoutNotice = 'EDA-like legalizer found no complete grid assignment; kept the Force placement.';
+      return;
+    }
+    for (const node of visibleNodes) {
+      node.vx = 0;
+      node.vy = 0;
+    }
+    layoutNotice = `EDA-like (experimental): Force placement → min-cost-flow grid legalization → TWL swaps · ${result.columns}×${result.rows} grid · TWL ${num(Math.round(result.twlBefore))} → ${num(Math.round(result.twlAfter))} · ${num(result.swaps)} swaps.`;
+  }
+
   function layoutCurrentView(): void {
     if (allNodes.length === 0) return;
+    layoutNotice = '';
     if (scope === 'ego' && selectedId && byId.has(selectedId)) {
       layoutEgoRadial(selectedId);
     } else if (layoutMode === 'force') {
       if (!restoreForceSnapshot()) runForceLayout();
+    } else if (layoutMode === 'eda') {
+      if (visibleNodes.length > EDA_NODE_LIMIT) {
+        layoutNotice = `EDA-like prototype supports up to ${num(EDA_NODE_LIMIT)} visible nodes; showing Force instead. Narrow the scope or filter the graph.`;
+        if (!restoreForceSnapshot()) runForceLayout();
+      } else {
+        layoutEdaOverview();
+      }
     } else {
       layoutComponents(visibleNodes, visibleEdges);
     }
@@ -1115,8 +1148,10 @@
           <select id="graph-layout-mode" bind:value={layoutMode} onchange={onLayoutModeChange}>
             <option value="force">Force (d3, default)</option>
             <option value="components">Components + BFS (experimental)</option>
+            <option value="eda">EDA-like (experimental)</option>
           </select>
         </label>
+        {#if layoutNotice}<p class="helper graph-layout-notice" role="status">{layoutNotice}</p>{/if}
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
       </div>
     </div>
@@ -1139,7 +1174,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
