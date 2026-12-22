@@ -99,11 +99,13 @@ ignored or outside the source tree to keep subsequent target builds clean.
 
 The Unix archive command explicitly sets `COPYFILE_DISABLE=1`, so native macOS
 tar does not serialize host extended attributes as AppleDouble entries. No
-caller environment setup is required. Windows ZIP packaging is unchanged.
+caller environment setup is required.
 Validate actual archive members with an independent reader (for example Python
 `tarfile`/`zipfile`), not only native `tar -t`, which can hide metadata entries.
-Each archive contains only its package directory, `README.txt`, and the target
-executable; Unix executable mode remains `0755`.
+Each TAR or ZIP archive built from MITNC-licensed source contains only its
+package directory, `README.txt`, the project `LICENSE`, and the target
+executable. The license matches the root `LICENSE` at the tag byte for byte.
+Unix executable mode remains `0755`. Previously published tags are unchanged.
 
 Preview the next release notes without creating a tag:
 
@@ -150,9 +152,10 @@ After both publishers complete:
    not only the executable that runs on the local host. A dirty stamp leaves
    release verification incomplete; do not hide it by disabling VCS metadata.
 6. Inspect actual member inventory in every archive, including Windows ZIP:
-   only the package directory, README and executable are allowed. Reject
-   AppleDouble or other unexpected metadata. Verify extracted executable bytes
-   against the inspected binary and check Unix executable mode.
+   only the package directory, README, project license (for MITNC-licensed
+   tags), and executable are allowed. Reject AppleDouble or other unexpected
+   metadata. Compare the archived license to the tag's license, verify extracted
+   executable bytes against the inspected binary, and check Unix executable mode.
 
 Release assets must not include local config, credentials, cache files, or repository-local `.gitcode/mcp` data.
 
