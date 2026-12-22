@@ -119,7 +119,7 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelsShown = $state(0);
-  let layoutMode = $state<'components' | 'force'>('components');
+  let layoutMode = $state<'components' | 'force'>('force');
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
   let neighborLimit = $state(40);
@@ -1111,12 +1111,10 @@
       </fieldset>
 
       <div class="graph-view-controls">
-        <span class="graph-label-summary">Labels in view <output aria-live="polite">{labelsShown}</output></span>
-        <p class="helper">Automatic: up to {LABEL_LIMIT} non-overlapping labels inside this viewport. Selected and hovered entities get priority, then highest-degree visible entities. Zoom or pan recalculates the selection.</p>
         <label class="graph-layout-picker" for="graph-layout-mode">Overview layout
           <select id="graph-layout-mode" bind:value={layoutMode} onchange={onLayoutModeChange}>
-            <option value="components">Components + BFS</option>
-            <option value="force">Force (d3)</option>
+            <option value="force">Force (d3, default)</option>
+            <option value="components">Components + BFS (experimental)</option>
           </select>
         </label>
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
@@ -1128,7 +1126,7 @@
         <div class="graph-stage" bind:this={stage}>
           <!-- The canvas is a custom keyboard widget with explicit arrow/Enter handling and a text-described procedure. -->
           <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-          <canvas bind:this={canvas} class="graph-canvas" tabindex="0" role="application"
+          <canvas bind:this={canvas} class="graph-canvas" tabindex="0" role="application" data-labels-shown={labelsShown}
             aria-label={`Interactive cached entity graph. ${num(visibleNodes.length)} visible nodes and ${num(visibleEdges.length)} visible typed edges. Click a node for detail, use arrow keys to move a candidate and Enter to select.`}
             aria-describedby="graph-canvas-help"
             onclick={onCanvasClick} onpointermove={onCanvasPointerMove} onpointerleave={() => hoveredId = null} onkeydown={onCanvasKeyDown}></canvas>
@@ -1141,7 +1139,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The overview layout packs weak components as deterministic BFS-ordered grids; the neighborhood view puts the selected entity at the center with its neighbors on radial rings. The optional Force overview is a one-shot d3-force heuristic. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. The default Force overview is a one-shot deterministic d3-force layout; the optional Components + BFS overview packs weak components as BFS-ordered grids, and the neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
@@ -1248,10 +1246,8 @@
   .graph-kind-filter { display: grid; gap: 5px; margin-top: 8px; }
   .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }
-  .graph-label-summary { display: flex; justify-content: space-between; gap: 8px; color: var(--text); font-size: 11px; font-weight: 650; }
   .graph-layout-picker { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
   .graph-layout-picker select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
-  .graph-view-controls output { color: var(--muted); font: 11px ui-monospace, monospace; }
   .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }
   .graph-stage-column { min-width: 0; }
   .graph-stage { position: relative; height: min(67vh, 650px); min-height: 410px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background-color: var(--surface); background-image: radial-gradient(var(--line-soft) 1px, transparent 1px); background-size: 19px 19px; }

@@ -1625,10 +1625,10 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   expect(graphCalls).toEqual([{ cache_ref: 'cache-111111112222', repo_id: 'example/repo', mode: 'snapshot' }]);
   const layoutSelect = page.getByLabel('Overview layout');
   const graphExplorer = page.locator('.graph-explorer');
-  await expect(layoutSelect).toHaveValue('components');
-  await layoutSelect.selectOption('force');
   await expect(layoutSelect).toHaveValue('force');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await expect(page.locator('.graph-view-controls output')).toHaveCount(0);
+  await expect(page.locator('.graph-view-controls')).not.toContainText('Labels in view');
   await page.locator('.graph-scope button').filter({ hasText: 'All' }).click();
   await expect(page.locator('.graph-overlay-top')).toHaveText('4 nodes · 2 edges visible');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
@@ -1637,6 +1637,10 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
   await layoutSelect.selectOption('components');
   await expect(layoutSelect).toHaveValue('components');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'components');
+  await layoutSelect.selectOption('force');
+  await expect(layoutSelect).toHaveValue('force');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
   const zoomReadout = page.locator('.graph-zoom-readout');
   const initialZoom = await zoomReadout.textContent();
   await page.getByRole('button', { name: 'Zoom in' }).click();
@@ -1672,9 +1676,9 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
       deltaY: -500, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
     }));
   }, [box!.x + 2, box!.y + 2]);
-  await expect(page.locator('.graph-view-controls output')).toHaveText('0');
+  await expect(canvas).toHaveAttribute('data-labels-shown', '0');
   await page.getByRole('button', { name: 'Fit graph to view' }).click();
-  await expect.poll(async () => Number(await page.locator('.graph-view-controls output').textContent())).toBeGreaterThan(0);
+  await expect.poll(async () => Number(await canvas.getAttribute('data-labels-shown'))).toBeGreaterThan(0);
   await canvas.scrollIntoViewIfNeeded();
   box = await canvas.boundingBox();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
