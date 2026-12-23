@@ -257,3 +257,10 @@ Active planning belongs in GitCode issues and pull requests. Durable historical
 research and dogfood evidence belong in the GitCode wiki. See
 [AGENTS.md](AGENTS.md) for the autonomous issue-to-release protocol and
 [Sanitization Rules](docs/sanitization.md) for the public-safety contract.
+
+## License
+
+The project's own work is distributed under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a custom source-available
+license. Third-party components remain under their respective licenses; see
+the [Admin UI third-party notices](web/THIRD_PARTY_NOTICES.md).
