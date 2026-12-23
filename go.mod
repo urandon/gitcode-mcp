@@ -4,6 +4,7 @@ go 1.22
 
 require (
 	github.com/mattn/go-isatty v0.0.20
+	github.com/ryanjoneil/ap v0.9.0
 	github.com/yuin/goldmark v1.8.7
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/sys v0.27.0
@@ -32,3 +33,5 @@ require (
 	modernc.org/strutil v1.2.1 // indirect
 	modernc.org/token v1.1.0 // indirect
 )
+
+replace github.com/ryanjoneil/ap => ./third_party/ryanjoneil-ap

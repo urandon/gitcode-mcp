@@ -1571,3 +1571,364 @@ test('Search Lab explains hybrid fallback and applies one bounded repair intent'
   await expect(page.getByText('Receipt receipt-rag')).toBeVisible();
   expect(repairKeys).toHaveLength(2); expect(repairKeys[1]).toBe(repairKeys[0]);
 });
+
+const graphNodes = [
+  { id: 'ISSUE-42', kind: 'issue', title: 'Graph root', status: 'open', path: 'issues/42.md' },
+  { id: 'ISSUE-43', kind: 'issue', title: 'Graph child', status: 'open', path: 'issues/43.md' },
+  { id: 'PR-7', kind: 'pull_request', title: 'Graph pull request', status: 'open', path: 'pulls/7.md' },
+  { id: 'ISSUECOMMENT-42-1', kind: 'issue_comment', title: 'Graph reply', status: 'open', path: 'issues/42/comments/1.md' },
+];
+const graphEdges = [
+  { source_id: 'ISSUE-43', target_id: 'ISSUE-42', source_kind: 'issue', edge_type: 'mention', origin: 'extracted_text' },
+  { source_id: 'ISSUECOMMENT-42-1', target_id: 'ISSUE-42', source_kind: 'issue_comment', edge_type: 'parent', origin: 'stored_link' },
+  { source_id: 'ISSUE-42', target_id: 'ISSUE-42', source_kind: 'issue', edge_type: 'mention', origin: 'extracted_text' },
+];
+const graphCounts = {
+  nodes: 4, edges: 3, self_mentions: 1,
+  nodes_by_kind: [{ name: 'issue', count: 2 }, { name: 'pull_request', count: 1 }, { name: 'issue_comment', count: 1 }],
+  edges_by_type: [{ name: 'mention', count: 2 }, { name: 'parent', count: 1 }],
+  edges_by_origin: [{ name: 'extracted_text', count: 2 }, { name: 'stored_link', count: 1 }],
+  mention_backfill: 'complete', mention_backfill_scanned: 4, mention_backfill_limited: 0,
+};
+
+function graphPayload(state = 'ready') {
+  return {
+    schema_version: 'gitcode-mcp.source-graph.v1', repo_id: 'example/repo', revision: 'v1.4.4.3.1',
+    generated_at: new Date().toISOString(), mode: 'snapshot', state, counts: graphCounts,
+    limits: { node_page_default: 500, node_page_max: 2000, edge_page_default: 1000, edge_page_max: 5000, snapshot_node_limit: 10000, snapshot_edge_limit: 25000 },
+    ...(state === 'too_large' ? {} : { nodes: graphNodes, edges: graphEdges }),
+  };
+}
+
+function graphResponse(graph: ReturnType<typeof graphPayload>, body: Record<string, unknown> = graphPayload()) {
+  return { api_version: '1', result: { cache_ref: 'cache-111111112222', repo_id: 'example/repo', body, graph } };
+}
+
+async function mockGraphLayout(page: Page, delayMs = 0) {
+  await page.route('**/api/admin/v1/graph/layout', async (route) => {
+    const body = route.request().postDataJSON() as { nodes: Array<{ id: string; x: number; y: number }> };
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    const columns = Math.ceil(Math.sqrt(body.nodes.length));
+    const rows = Math.ceil(body.nodes.length / columns);
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        api_version: '1',
+        result: {
+          layout: {
+            algorithm: 'eda', cell: 42, columns, rows, twl_before: 100, twl_after: 90, swaps: 1,
+            rounds: 8, crossings_before: 4, crossings_after: 0, crossings_measured: true,
+            nodes: body.nodes,
+          },
+        },
+      }),
+    });
+  });
+}
+
+test('graph explorer is a bounded semantic Admin view with keyboard and mouse interactions', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await mockGraphLayout(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON();
+    graphCalls.push(body);
+    expect(route.request().headers()['x-csrf-token']).toBe('csrf-test');
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page).toHaveURL(/tab=graph/);
+  await expect(page.getByRole('heading', { name: 'Entity connectivity' })).toBeVisible();
+  await expect(page.locator('.graph-stats')).toContainText('Nodes4');
+  await expect(page.locator('.graph-stats')).toContainText('Typed edges3');
+  await expect(page.locator('.graph-stats')).toContainText('Self-mentions excluded1');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  expect(graphCalls).toEqual([{ cache_ref: 'cache-111111112222', repo_id: 'example/repo', mode: 'snapshot' }]);
+  const layoutSelect = page.getByLabel('Overview layout');
+  const graphExplorer = page.locator('.graph-explorer');
+  await expect(layoutSelect).toHaveValue('force');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await expect(page.locator('.graph-view-controls output')).toHaveCount(0);
+  await expect(page.locator('.graph-view-controls')).not.toContainText('Labels in view');
+  await page.locator('.graph-scope button').filter({ hasText: 'All' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await page.locator('.graph-scope button').filter({ hasText: 'Core' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await layoutSelect.selectOption('components');
+  await expect(layoutSelect).toHaveValue('components');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'components');
+  await layoutSelect.selectOption('clustered');
+  await expect(layoutSelect).toHaveValue('clustered');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'clustered');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Clustered force (experimental)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('communities');
+  await layoutSelect.selectOption('force');
+  await expect(layoutSelect).toHaveValue('force');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  await layoutSelect.selectOption('eda');
+  await expect(layoutSelect).toHaveValue('eda');
+  await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'eda');
+  await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Go backend');
+  await expect(page.locator('.graph-layout-notice')).toContainText('8 placement passes');
+  await expect(page.locator('.graph-layout-notice')).toContainText('crossings 4 → 0');
+  await layoutSelect.selectOption('force');
+  await expect(layoutSelect).toHaveValue('force');
+  await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');
+  const zoomReadout = page.locator('.graph-zoom-readout');
+  const initialZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(initialZoom);
+
+  const search = page.getByLabel('Search by stable ID or title');
+  await search.fill('child');
+  const searchResult = page.getByRole('region', { name: 'Search results' }).getByRole('button', { name: /Select ISSUE-43, issue, Graph child/ });
+  await expect(searchResult).toBeVisible();
+  await search.press('Enter');
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph child');
+  await expect(page.locator('.graph-detail')).toContainText('outgoing mention · extracted text');
+  await page.getByRole('complementary', { name: 'Entity detail' }).getByRole('button', { name: /Select neighbor ISSUE-42/ }).click();
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph root');
+  await expect(page.locator('.graph-detail')).toContainText('incoming mention · extracted text');
+  await page.getByRole('button', { name: 'Show neighborhood' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
+  await page.getByRole('button', { name: 'Exit neighborhood' }).click();
+  await page.getByLabel('Node kind').selectOption('issue');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 1 edges visible');
+  const detail = page.getByRole('complementary', { name: 'Entity detail' });
+  await expect(detail.getByRole('button', { name: /Select neighbor ISSUE-43/ })).toBeVisible();
+  await expect(detail.getByRole('button', { name: /Select neighbor ISSUECOMMENT-42-1/ })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: /mention/ }).uncheck();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2 nodes · 0 edges visible');
+  await page.getByRole('button', { name: 'Reset filters and view' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+
+  const canvas = page.locator('canvas.graph-canvas');
+  let box = await canvas.boundingBox();
+  await page.evaluate(([x, y]) => {
+    document.querySelector('canvas.graph-canvas')!.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: -500, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
+    }));
+  }, [box!.x + 2, box!.y + 2]);
+  await expect(canvas).toHaveAttribute('data-labels-shown', '0');
+  await page.getByRole('button', { name: 'Fit graph to view' }).click();
+  await expect.poll(async () => Number(await canvas.getAttribute('data-labels-shown'))).toBeGreaterThan(0);
+  await canvas.scrollIntoViewIfNeeded();
+  box = await canvas.boundingBox();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  const beforeWheel = await zoomReadout.textContent();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(beforeWheel);
+  const afterWheel = await zoomReadout.textContent();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -80);
+  await page.keyboard.up('Control');
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(afterWheel);
+  const beforeGesture = await zoomReadout.textContent();
+  await page.evaluate(([x, y]) => {
+    const canvas = document.querySelector('canvas.graph-canvas')!;
+    const dispatch = (type: string, scale: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'scale', { value: scale });
+      Object.defineProperty(event, 'clientX', { value: x });
+      Object.defineProperty(event, 'clientY', { value: y });
+      canvas.dispatchEvent(event);
+    };
+    dispatch('gesturestart', 1);
+    dispatch('gesturechange', 1.4);
+    dispatch('gestureend', 1.4);
+  }, [box!.x + box!.width / 2, box!.y + box!.height / 2]);
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(beforeGesture);
+  await canvas.focus();
+  await canvas.press('ArrowDown');
+  await expect(page.locator('.graph-explorer .sr-only')).toContainText('Candidate ISSUE-42');
+  await canvas.press('Enter');
+  await expect(page.locator('.graph-detail h3')).toHaveText('Graph root');
+
+  await page.getByRole('radio', { name: 'Dark' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Open maintenance controls' }).click();
+  await expect(page).toHaveURL(/view=Maintenance/);
+  expect(graphCalls).toHaveLength(1);
+});
+
+test('EDA request survives same-view node selection while pending', async ({ page }) => {
+  await mockAdmin(page);
+  await mockGraphLayout(page, 250);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON();
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await page.getByLabel('Overview layout').selectOption('eda');
+  const notice = page.locator('.graph-layout-notice');
+  await expect(notice).toContainText('computing the grid legalizer');
+  await page.locator('.graph-neighbors .graph-neighbor').first().click();
+  await expect(notice).toContainText('Go backend');
+  await expect(notice).not.toContainText('computing the grid legalizer');
+});
+
+test('comment collapse aggregates comment mentions into weighted edges', async ({ page }) => {
+  await mockAdmin(page);
+  const comment = { id: 'ISSUECOMMENT-42-2', kind: 'issue_comment', title: 'Graph second reply', status: 'open', path: 'issues/42/comments/2.md' };
+  const extras = [
+    { source_id: 'ISSUECOMMENT-42-1', target_id: 'ISSUE-43', source_kind: 'issue_comment', edge_type: 'mention', origin: 'extracted_text' },
+    { source_id: 'ISSUECOMMENT-42-2', target_id: 'ISSUE-42', source_kind: 'issue_comment', edge_type: 'parent', origin: 'stored_link' },
+    { source_id: 'ISSUECOMMENT-42-2', target_id: 'ISSUE-43', source_kind: 'issue_comment', edge_type: 'mention', origin: 'extracted_text' },
+  ];
+  const payload = {
+    ...graphPayload(),
+    nodes: [...graphNodes, comment],
+    edges: [...graphEdges, ...extras],
+    counts: {
+      ...graphCounts,
+      nodes: 5,
+      edges: 6,
+      nodes_by_kind: [{ name: 'issue', count: 2 }, { name: 'pull_request', count: 1 }, { name: 'issue_comment', count: 2 }],
+      edges_by_type: [{ name: 'mention', count: 4 }, { name: 'parent', count: 2 }],
+      edges_by_origin: [{ name: 'extracted_text', count: 4 }, { name: 'stored_link', count: 2 }],
+    },
+  };
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(payload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  const collapse = page.getByRole('checkbox', { name: 'Collapse comments into weighted edges' });
+  await expect(collapse).toBeChecked();
+  await expect(page.locator('#graph-kind option').filter({ hasText: 'issue comment' })).toHaveCount(0);
+  await page.getByLabel('Search by stable ID or title').fill('root');
+  await page.getByRole('region', { name: 'Search results' }).getByRole('button', { name: /Select ISSUE-42, issue, Graph root/ }).click();
+  await expect(page.locator('.graph-detail')).toContainText('collapsed comment ×2');
+  await collapse.uncheck();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+  await page.locator('.graph-scope button').filter({ hasText: 'All' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('5 nodes · 5 edges visible');
+  await expect(page.locator('#graph-kind option').filter({ hasText: 'issue comment' })).toHaveCount(1);
+  await collapse.check();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 2 edges visible');
+  await expect(page.locator('.graph-detail')).toContainText('collapsed comment ×2');
+});
+
+test('EDA-like layout re-runs on filters and enforces its visible-node cap', async ({ page }) => {
+  await mockAdmin(page);
+  await mockGraphLayout(page);
+  const manyNodes = Array.from({ length: 2001 }, (_, index) => ({
+    id: index < 300 ? `ISSUE-${index}` : `PR-${index}`,
+    kind: index < 300 ? 'issue' : 'pull_request',
+    title: `EDA sample ${index}`,
+    status: 'open',
+    path: `items/${index}.md`,
+  }));
+  const manyCounts = {
+    ...graphCounts,
+    nodes: 2001,
+    edges: 0,
+    self_mentions: 0,
+    nodes_by_kind: [{ name: 'issue', count: 300 }, { name: 'pull_request', count: 1701 }],
+    edges_by_type: [],
+    edges_by_origin: [],
+  };
+  const manyGraph = { ...graphPayload(), nodes: manyNodes, edges: [], counts: manyCounts };
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(manyGraph, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2,001 nodes · 0 edges visible');
+  const layoutSelect = page.getByLabel('Overview layout');
+  await layoutSelect.selectOption('eda');
+  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 2,000 visible nodes; showing Force instead');
+  await page.getByLabel('Node kind').selectOption('issue');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('300 nodes · 0 edges visible');
+  await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('18×17 grid');
+  await page.getByLabel('Node kind').selectOption('');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('2,001 nodes · 0 edges visible');
+  await expect(page.locator('.graph-layout-notice')).toContainText('supports up to 2,000 visible nodes; showing Force instead');
+});
+
+test('graph explorer falls back to bounded node and edge pages when snapshot state is too_large', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    graphCalls.push(body);
+    let graph = graphPayload('too_large');
+    if (body.mode === 'nodes') {
+      const second = body.cursor === 'nodes-next';
+      graph = { ...graph, mode: 'nodes', nodes: second ? graphNodes.slice(2) : graphNodes.slice(0, 2), ...(second ? {} : { next_cursor: 'nodes-next' }) };
+    } else if (body.mode === 'edges') {
+      const second = body.cursor === 'edges-next';
+      graph = { ...graph, mode: 'edges', edges: second ? graphEdges.slice(2) : graphEdges.slice(0, 2), ...(second ? {} : { next_cursor: 'edges-next' }) };
+    }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graph, body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByText('Bounded page fallback')).toBeVisible();
+  await expect(page.locator('.graph-explorer')).toContainText('loaded 4 nodes and 3 typed edges in 4 bounded pages');
+  await expect(page.locator('.graph-stats')).toContainText('Nodes4');
+  expect(graphCalls.map((call) => call.mode)).toEqual(['snapshot', 'nodes', 'nodes', 'edges', 'edges']);
+  expect(graphCalls[1]).toMatchObject({ limit: 2000, cursor: '' });
+  expect(graphCalls[2]).toMatchObject({ limit: 2000, cursor: 'nodes-next' });
+  expect(graphCalls[3]).toMatchObject({ limit: 5000, cursor: '' });
+  expect(graphCalls[4]).toMatchObject({ limit: 5000, cursor: 'edges-next' });
+});
+
+test('graph explorer keeps a typed graph fetch failure visible and retryable', async ({ page }) => {
+  await mockAdmin(page);
+  let attempts = 0;
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    attempts += 1;
+    await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: { code: 'capability_policy_denied', message: 'The trusted instance policy denies this operation.' } }) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByRole('alert')).toContainText('Graph observation unavailable');
+  await expect(page.getByRole('alert')).toContainText('The trusted instance policy denies this operation.');
+  await page.getByRole('button', { name: 'Retry graph read' }).click();
+  await expect.poll(() => attempts).toBe(2);
+});
+
+test('graph explorer aborts a pending bounded-page walk after leaving the tab', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    graphCalls.push(body);
+    if (body.mode === 'snapshot') {
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload('too_large'), body)) });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload('too_large'), body)) });
+    } catch {
+      // The page aborted this in-flight page request after leaving the graph tab.
+    }
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.locator('.graph-state')).toContainText('Continuing by bounded pages');
+  await expect.poll(() => graphCalls.map((call) => call.mode)).toEqual(['snapshot', 'nodes']);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await expect(page.getByRole('heading', { name: 'Repository activity' })).toBeVisible();
+  await page.waitForTimeout(450);
+  expect(graphCalls).toHaveLength(2);
+});

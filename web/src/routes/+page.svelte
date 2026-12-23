@@ -10,6 +10,7 @@
   import ServiceView from '$lib/ServiceView.svelte';
   import LocalProjectsView from '$lib/LocalProjectsView.svelte';
   import CapabilityPolicyView from '$lib/CapabilityPolicyView.svelte';
+  import GraphExplorer from '$lib/GraphExplorer.svelte';
   import type { CapabilityPolicy } from '$lib/admin';
   import { emptyLocalQuery, readLocalQuery, writeLocalQuery, type LocalQuery } from '$lib/local-projects';
   import { isRef, readServiceQuery, refProjection, writeServiceQuery, type ObservationTarget, type ServiceQuery } from '$lib/observation';
@@ -18,7 +19,7 @@
     { name: 'Overview', icon: CircleGauge }, { name: 'Caches', icon: Database }, { name: 'Jobs', icon: Activity }, { name: 'Maintenance', icon: Wrench }, { name: 'Diagnostics', icon: HeartPulse }, { name: 'Service', icon: Gauge }, { name: 'Local projects', icon: GitFork }
   ];
   const repositoryTabs: Array<{ value: RepositoryTab; label: string }> = [
-    { value: 'coverage', label: 'Coverage' }, { value: 'collections', label: 'Collections' }, { value: 'documentation', label: 'Documentation' }, { value: 'search', label: 'Search status' }, { value: 'activity', label: 'Activity' }
+    { value: 'coverage', label: 'Coverage' }, { value: 'collections', label: 'Collections' }, { value: 'documentation', label: 'Documentation' }, { value: 'search', label: 'Search status' }, { value: 'activity', label: 'Activity' }, { value: 'graph', label: 'Graph' }
   ];
   const themes = [
     { value: 'light' as Theme, label: 'Light', icon: Sun }, { value: 'dark' as Theme, label: 'Dark', icon: Moon }, { value: 'system' as Theme, label: 'System', icon: Monitor }
@@ -392,6 +393,7 @@
     return undefined;
   }
   function openRepository(cache: CacheObservation, repo: Repository): void { active = 'Caches'; selectedCacheRef = cache.cache_ref; selectedRepoID = repo.repo_id; synchronizeMaintenanceTarget(`${cache.cache_ref}\u0000${repo.repo_id}`); repoTab = 'coverage'; searchComparison = undefined; searchError = ''; providerSmoke = undefined; repairPlan = undefined; repairReceipt = undefined; repositoryDocsResult = undefined; repositoryDocsPlan = undefined; repositoryDocsError = ''; updateLocation(); }
+  function openGraphMaintenance(): void { active = 'Maintenance'; synchronizeMaintenanceTarget(`${selectedCacheRef}\u0000${selectedRepoID}`); updateLocation(); }
   function closeRepository(): void { selectedRepoID = ''; repoTab = 'coverage'; updateLocation(); }
   function selectRepositoryTab(value: RepositoryTab): void { repoTab = value; updateLocation(); }
   function selectDiagnosticFilter(value: 'current' | 'recovered' | 'all'): void { diagnosticsFilter = value; updateLocation(); }
@@ -1009,6 +1011,8 @@
                 </div>
                 {#if pendingControl === 'rag_repair_apply' && repairPlan}<dialog bind:this={controlDialog} class="confirmation-dialog control-confirmation" aria-labelledby="confirm-rag-repair-title" oncancel={(event) => { event.preventDefault(); void cancelControlConfirmation(); }}><span class="dialog-icon"><Zap size={21} /></span><div><p class="section-kicker">CONFIRM PROVIDER DATA BOUNDARY</p><h2 id="confirm-rag-repair-title">Repair at most {repairPlan.max_chunks} chunks?</h2><p>Current plan state will be checked again. Only this bounded cached-text slice may be sent to the configured embedding provider; no GitCode request or provider setup is allowed.</p><dl><div><dt>Target</dt><dd>{selectedRepo.repo_id}</dd></div><div><dt>Cache</dt><dd>{selectedCache?.cache_ref}</dd></div><div><dt>Plan</dt><dd>{repairPlan.plan_id}</dd></div></dl><div class="dialog-actions"><button onclick={() => void cancelControlConfirmation()} disabled={controlRunning}>Keep current state</button><button bind:this={controlConfirmButton} class="primary-action" onclick={() => void executeControl()} disabled={controlRunning}>{controlRunning ? 'Submitting…' : 'Confirm bounded repair'}</button></div></div></dialog>{/if}
               </section>
+            {:else if repoTab === 'graph'}
+              <GraphExplorer cacheRef={selectedCacheRef} repoId={selectedRepoID} csrfToken={csrfToken} lastSync={selectedRepo.recent_sync_events[0]?.completed_at || ''} onOpenMaintenance={openGraphMaintenance} />
             {:else}
               <section class="repository-section" aria-labelledby="activity-title"><div class="section-heading"><div><p class="section-kicker">BOUNDED HISTORY</p><h2 id="activity-title">Repository activity</h2></div></div><div class="activity-columns"><div><h3>Recent sync events</h3>{#if selectedRepo.recent_sync_events.length === 0}<div class="empty-inline"><History size={18} /><div><strong>No retained sync events</strong><span>Coverage may still contain frontier evidence.</span></div></div>{:else}<div class="timeline">{#each selectedRepo.recent_sync_events as event}<article><span class="timeline-mark"></span><div><strong>{humanize(event.kind)}</strong><span>{event.zero_delta ? 'No content delta' : humanize(event.status)}</span></div><time>{new Date(event.completed_at).toLocaleString()}</time></article>{/each}</div>{/if}</div><div><h3>Scoped jobs</h3>{#if scopedJobs.length === 0}<div class="empty-inline"><Clock3 size={18} /><div><strong>No retained jobs</strong><span>No work history for this pair.</span></div></div>{:else}<div class="mini-job-list">{#each scopedJobs.slice(-8).reverse() as job}<div><span><strong>{humanize(job.type)}</strong>{new Date(job.updated_at).toLocaleString()}</span><StatusChip value={job.status} /></div>{/each}</div>{/if}</div></div></section>
             {/if}

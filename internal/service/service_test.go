@@ -6869,6 +6869,24 @@ func (f *brokenStore) ListBacklinkSummaries(context.Context, string, string, int
 func (f *brokenStore) ListIncomingRelationships(context.Context, cache.RelationshipQuery) (cache.RelationshipPage, error) {
 	return cache.RelationshipPage{}, nil
 }
+func (f *brokenStore) GetSourceGraphCounts(context.Context, string) (cache.SourceGraphCounts, error) {
+	return cache.SourceGraphCounts{}, nil
+}
+func (f *brokenStore) SourceGraphDigest(context.Context, string) (string, error) {
+	return "broken", nil
+}
+func (f *brokenStore) ListSourceGraphNodes(context.Context, cache.SourceGraphNodeFilter) ([]cache.SourceGraphNode, error) {
+	return nil, nil
+}
+func (f *brokenStore) CountSourceGraphNodes(context.Context, cache.SourceGraphNodeFilter) (int, error) {
+	return 0, nil
+}
+func (f *brokenStore) ListSourceGraphEdges(context.Context, cache.SourceGraphEdgeFilter) ([]cache.SourceGraphEdge, error) {
+	return nil, nil
+}
+func (f *brokenStore) CountSourceGraphEdges(context.Context, cache.SourceGraphEdgeFilter) (int, error) {
+	return 0, nil
+}
 func (f *brokenStore) UpsertChunk(context.Context, cache.Chunk) (cache.Chunk, error) {
 	return cache.Chunk{}, nil
 }
