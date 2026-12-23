@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	DefaultEDACell   = 42.0
-	MaxEDANodes      = 20000
-	MaxEDAEdges      = 60000
-	MaxEDAWeight     = 1000000
-	MaxEDACell       = 1000
-	MaxCoordinateAbs = 1000000
+	DefaultEDACell        = 42.0
+	MaxEDANodes           = 20000
+	MaxEDAEdges           = 60000
+	MaxEDAWeight          = 1000000
+	MaxEDACell            = 1000
+	MaxCoordinateAbs      = 1000000
+	edaRefinementRounds   = 8
+	maxCrossingCheckEdges = 12000
 )
 
 var ErrInvalidInput = errors.New("graphlayout: invalid EDA input")
@@ -35,14 +37,17 @@ type Edge struct {
 }
 
 type Result struct {
-	Algorithm string  `json:"algorithm"`
-	Cell      float64 `json:"cell"`
-	Columns   int     `json:"columns"`
-	Rows      int     `json:"rows"`
-	TWLBefore float64 `json:"twl_before"`
-	TWLAfter  float64 `json:"twl_after"`
-	Swaps     int     `json:"swaps"`
-	Nodes     []Node  `json:"nodes"`
+	Algorithm       string  `json:"algorithm"`
+	Cell            float64 `json:"cell"`
+	Columns         int     `json:"columns"`
+	Rows            int     `json:"rows"`
+	TWLBefore       float64 `json:"twl_before"`
+	TWLAfter        float64 `json:"twl_after"`
+	Swaps           int     `json:"swaps"`
+	Rounds          int     `json:"rounds,omitempty"`
+	CrossingsBefore int     `json:"crossings_before,omitempty"`
+	CrossingsAfter  int     `json:"crossings_after,omitempty"`
+	Nodes           []Node  `json:"nodes"`
 }
 
 type candidate struct {
@@ -72,6 +77,53 @@ func weightedTWL(nodes []Node, edges []Edge) float64 {
 		total += float64(weight) * math.Hypot(nodes[source].X-nodes[target].X, nodes[source].Y-nodes[target].Y)
 	}
 	return total
+}
+
+// countEdgeCrossings counts proper intersections between straight visible
+// edges. It is intentionally bounded to small/medium graphs because the
+// pairwise check is quadratic in the edge count.
+func countEdgeCrossings(nodes []Node, edges []Edge) (int, bool) {
+	if len(edges) > maxCrossingCheckEdges {
+		return 0, false
+	}
+	index := make(map[string]int, len(nodes))
+	for i := range nodes {
+		index[nodes[i].ID] = i
+	}
+	type segment struct{ source, target int }
+	segments := make([]segment, 0, len(edges))
+	for _, edge := range edges {
+		if edge.SourceID == edge.TargetID {
+			continue
+		}
+		source, sourceOK := index[edge.SourceID]
+		target, targetOK := index[edge.TargetID]
+		if !sourceOK || !targetOK {
+			continue
+		}
+		segments = append(segments, segment{source: source, target: target})
+	}
+	orientation := func(a, b, c int) float64 {
+		return (nodes[b].X-nodes[a].X)*(nodes[c].Y-nodes[a].Y) - (nodes[b].Y-nodes[a].Y)*(nodes[c].X-nodes[a].X)
+	}
+	count := 0
+	for i := 0; i < len(segments); i++ {
+		left := segments[i]
+		for j := i + 1; j < len(segments); j++ {
+			right := segments[j]
+			if left.source == right.source || left.source == right.target || left.target == right.source || left.target == right.target {
+				continue
+			}
+			o1 := orientation(left.source, left.target, right.source)
+			o2 := orientation(left.source, left.target, right.target)
+			o3 := orientation(right.source, right.target, left.source)
+			o4 := orientation(right.source, right.target, left.target)
+			if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+				count++
+			}
+		}
+	}
+	return count, true
 }
 
 func nearestCells(idealX, idealY float64, columns, rows, limit int) []candidate {
@@ -171,6 +223,77 @@ func minCostAssignmentFast(ctx context.Context, nodes []Node, columns, rows, can
 	return assignment, true, nil
 }
 
+func assignGridCells(ctx context.Context, nodes []Node, columns, rows int) ([]int, error) {
+	candidateLimit := columns * rows
+	if candidateLimit > 24 {
+		candidateLimit = 24
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		assignment, assigned, err := minCostAssignmentFast(ctx, nodes, columns, rows, candidateLimit)
+		if err != nil {
+			return nil, err
+		}
+		if assigned {
+			return assignment, nil
+		}
+		candidateLimit *= 2
+		if candidateLimit > columns*rows {
+			candidateLimit = columns * rows
+		}
+	}
+	return nil, errors.New("graphlayout: no complete grid assignment")
+}
+
+func applyGridAssignment(nodes []Node, assignment []int, columns, rows int, cell float64) {
+	for i := range nodes {
+		cellIndex := assignment[i]
+		nodes[i].X = (float64(cellIndex%columns) - float64(columns-1)/2) * cell
+		nodes[i].Y = (float64(cellIndex/columns) - float64(rows-1)/2) * cell
+	}
+}
+
+// neighborhoodTargets is one quadratic-placement iteration: every connected
+// node moves toward the weighted centroid of its neighbours, with a quarter of
+// its current cell coordinate retained to keep the placement stable.
+func neighborhoodTargets(nodes []Node, edges []Edge) []Node {
+	targets := append([]Node(nil), nodes...)
+	index := make(map[string]int, len(nodes))
+	for i := range nodes {
+		index[nodes[i].ID] = i
+	}
+	sumX := make([]float64, len(nodes))
+	sumY := make([]float64, len(nodes))
+	sumWeight := make([]float64, len(nodes))
+	for _, edge := range edges {
+		if edge.SourceID == edge.TargetID {
+			continue
+		}
+		source, sourceOK := index[edge.SourceID]
+		target, targetOK := index[edge.TargetID]
+		if !sourceOK || !targetOK {
+			continue
+		}
+		weight := float64(edge.Weight)
+		if weight < 1 {
+			weight = 1
+		}
+		sumX[source] += weight * nodes[target].X
+		sumY[source] += weight * nodes[target].Y
+		sumWeight[source] += weight
+		sumX[target] += weight * nodes[source].X
+		sumY[target] += weight * nodes[source].Y
+		sumWeight[target] += weight
+	}
+	for i := range nodes {
+		if sumWeight[i] == 0 {
+			continue
+		}
+		targets[i].X = 0.25*nodes[i].X + 0.75*sumX[i]/sumWeight[i]
+		targets[i].Y = 0.25*nodes[i].Y + 0.75*sumY[i]/sumWeight[i]
+	}
+	return targets
+}
+
 func refineWirelength(ctx context.Context, nodes []Node, edges []Edge) (int, error) {
 	count := len(nodes)
 	index := make(map[string]int, count)
@@ -211,12 +334,12 @@ func refineWirelength(ctx context.Context, nodes []Node, edges []Edge) (int, err
 		state = state*1664525 + 1013904223
 		return float64(state) / 4294967296
 	}
-	attempts := count * 90
+	attempts := count * 350
 	if attempts < 2000 {
 		attempts = 2000
 	}
-	if attempts > 160000 {
-		attempts = 160000
+	if attempts > 600000 {
+		attempts = 600000
 	}
 	swaps := 0
 	for attempt := 0; attempt < attempts; attempt++ {
@@ -291,6 +414,7 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 	}
 	arrangement := append([]Node(nil), nodes...)
 	before := weightedTWL(arrangement, edges)
+	crossingsBefore, crossingsOK := countEdgeCrossings(arrangement, edges)
 	if math.IsNaN(before) || math.IsInf(before, 0) {
 		return Result{}, ErrInvalidInput
 	}
@@ -299,36 +423,39 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 		columns = 1
 	}
 	rows := (len(arrangement) + columns - 1) / columns
-	candidateLimit := columns * rows
-	if candidateLimit > 24 {
-		candidateLimit = 24
-	}
-	var assignment []int
-	assigned := false
-	for attempt := 0; attempt < 8 && !assigned; attempt++ {
-		var err error
-		assignment, assigned, err = minCostAssignmentFast(ctx, arrangement, columns, rows, candidateLimit)
+	working := append([]Node(nil), arrangement...)
+	best := append([]Node(nil), arrangement...)
+	bestTWL := math.Inf(1)
+	bestSwaps := 0
+	rounds := 0
+	for round := 0; round < edaRefinementRounds; round++ {
+		if round > 0 {
+			working = neighborhoodTargets(working, edges)
+		}
+		assignment, err := assignGridCells(ctx, working, columns, rows)
 		if err != nil {
 			return Result{}, err
 		}
-		candidateLimit *= 2
-		if candidateLimit > columns*rows {
-			candidateLimit = columns * rows
+		applyGridAssignment(working, assignment, columns, rows, cell)
+		swaps, err := refineWirelength(ctx, working, edges)
+		if err != nil {
+			return Result{}, err
+		}
+		roundTWL := weightedTWL(working, edges)
+		rounds++
+		if roundTWL < bestTWL {
+			bestTWL = roundTWL
+			bestSwaps = swaps
+			best = append(best[:0], working...)
 		}
 	}
-	if !assigned {
-		return Result{}, errors.New("graphlayout: no complete grid assignment")
-	}
-	for i := range arrangement {
-		cellIndex := assignment[i]
-		arrangement[i].X = (float64(cellIndex%columns) - float64(columns-1)/2) * cell
-		arrangement[i].Y = (float64(cellIndex/columns) - float64(rows-1)/2) * cell
-	}
-	swaps, err := refineWirelength(ctx, arrangement, edges)
-	if err != nil {
-		return Result{}, err
-	}
+	arrangement = best
+	swaps := bestSwaps
 	after := weightedTWL(arrangement, edges)
+	crossingsAfter := 0
+	if crossingsOK {
+		crossingsAfter, _ = countEdgeCrossings(arrangement, edges)
+	}
 	if math.IsNaN(after) || math.IsInf(after, 0) {
 		return Result{}, ErrInvalidInput
 	}
@@ -338,13 +465,16 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 		}
 	}
 	return Result{
-		Algorithm: "eda",
-		Cell:      cell,
-		Columns:   columns,
-		Rows:      rows,
-		TWLBefore: before,
-		TWLAfter:  after,
-		Swaps:     swaps,
-		Nodes:     arrangement,
+		Algorithm:       "eda",
+		Cell:            cell,
+		Columns:         columns,
+		Rows:            rows,
+		TWLBefore:       before,
+		TWLAfter:        after,
+		Swaps:           swaps,
+		Rounds:          rounds,
+		CrossingsBefore: crossingsBefore,
+		CrossingsAfter:  crossingsAfter,
+		Nodes:           arrangement,
 	}, nil
 }

@@ -1617,6 +1617,7 @@ async function mockGraphLayout(page: Page, delayMs = 0) {
         result: {
           layout: {
             algorithm: 'eda', cell: 42, columns, rows, twl_before: 100, twl_after: 90, swaps: 1,
+            rounds: 8, crossings_before: 4, crossings_after: 1,
             nodes: body.nodes,
           },
         },
@@ -1673,6 +1674,8 @@ test('graph explorer is a bounded semantic Admin view with keyboard and mouse in
   await expect(graphExplorer).toHaveAttribute('data-layout-mode', 'eda');
   await expect(page.locator('.graph-layout-notice')).toContainText('EDA-like (experimental)');
   await expect(page.locator('.graph-layout-notice')).toContainText('Go backend');
+  await expect(page.locator('.graph-layout-notice')).toContainText('8 placement passes');
+  await expect(page.locator('.graph-layout-notice')).toContainText('crossings 4 → 1');
   await layoutSelect.selectOption('force');
   await expect(layoutSelect).toHaveValue('force');
   await expect(graphExplorer).toHaveAttribute('data-force-layout-runs', '1');

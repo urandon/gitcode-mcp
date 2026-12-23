@@ -589,7 +589,7 @@
           throw new Error(message || `Layout request failed (${response.status}).`);
         }
         const layout = (data as {
-          result?: { layout?: { columns: number; rows: number; twl_before: number; twl_after: number; swaps: number; nodes: Array<{ id: string; x: number; y: number }> } };
+          result?: { layout?: { columns: number; rows: number; twl_before: number; twl_after: number; swaps: number; rounds?: number; crossings_before?: number; crossings_after?: number; nodes: Array<{ id: string; x: number; y: number }> } };
         }).result?.layout;
         if (!layout || !Array.isArray(layout.nodes) || layout.nodes.length !== requestNodes.length) {
           throw new Error('The layout response was incomplete.');
@@ -602,7 +602,10 @@
           node.vx = 0;
           node.vy = 0;
         }
-        layoutNotice = `EDA-like (experimental) · Go backend: Force placement → min-cost-flow grid legalization → TWL swaps · ${layout.columns}×${layout.rows} grid · TWL ${num(Math.round(layout.twl_before))} → ${num(Math.round(layout.twl_after))} · ${num(layout.swaps)} swaps.`;
+        const crossings = layout.crossings_before && typeof layout.crossings_after === 'number'
+          ? ` · crossings ${num(layout.crossings_before)} → ${num(layout.crossings_after)}`
+          : '';
+        layoutNotice = `EDA-like (experimental) · Go backend: Force placement → grid legalization → TWL swaps · ${layout.columns}×${layout.rows} grid · TWL ${num(Math.round(layout.twl_before))} → ${num(Math.round(layout.twl_after))} · ${layout.rounds ?? 1} placement passes · ${num(layout.swaps)} swaps${crossings}.`;
         scheduleDraw();
         fitView();
       } catch (error) {
@@ -1405,7 +1408,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout. Clustered force uses Louvain local-moving communities, per-cluster packing anchors, collision, and translucent community hulls; Components + BFS packs weak components as BFS-ordered grids. The EDA-like overview legalizes a Force placement onto grid cells with a min-cost-flow assignment and TWL swaps (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout. Clustered force uses Louvain local-moving communities, per-cluster packing anchors, collision, and translucent community hulls; Components + BFS packs weak components as BFS-ordered grids. The EDA-like overview starts from Force, then alternates neighbor-centroid LSAP grid legalization rounds with bounded TWL swap passes and reports crossing counts for bounded edge sets (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}

@@ -17,9 +17,39 @@ func TestSolveEDAReassignsCornerExampleToGrid(t *testing.T) {
 	if result.Columns != 2 || result.Rows != 2 || result.Cell != 42 {
 		t.Fatalf("unexpected grid: %+v", result)
 	}
+	if result.Rounds != edaRefinementRounds {
+		t.Fatalf("unexpected refinement rounds: %d", result.Rounds)
+	}
 	want := []Node{{ID: "a", X: -21, Y: -21}, {ID: "b", X: 21, Y: -21}, {ID: "c", X: -21, Y: 21}, {ID: "d", X: 21, Y: 21}}
 	if !reflect.DeepEqual(result.Nodes, want) {
 		t.Fatalf("corner assignment mismatch: %+v", result.Nodes)
+	}
+}
+
+func TestSolveEDAReportsCrossingCounts(t *testing.T) {
+	nodes := []Node{
+		{ID: "a", X: 0, Y: 0},
+		{ID: "b", X: 100, Y: 100},
+		{ID: "c", X: 0, Y: 100},
+		{ID: "d", X: 100, Y: 0},
+	}
+	edges := []Edge{{SourceID: "a", TargetID: "b"}, {SourceID: "c", TargetID: "d"}}
+	before, ok := countEdgeCrossings(nodes, edges)
+	if !ok || before != 1 {
+		t.Fatalf("expected one crossing before placement, got %d (ok=%v)", before, ok)
+	}
+	result, err := SolveEDA(nodes, edges, DefaultEDACell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Rounds != edaRefinementRounds || result.CrossingsBefore != before {
+		t.Fatalf("unexpected placement stats: %+v", result)
+	}
+	if result.CrossingsAfter >= result.CrossingsBefore {
+		t.Fatalf("grid legalization did not reduce crossings: %d -> %d", result.CrossingsBefore, result.CrossingsAfter)
+	}
+	if _, ok := countEdgeCrossings(nodes, make([]Edge, maxCrossingCheckEdges+1)); ok {
+		t.Fatal("oversized edge set should not be reported as measured")
 	}
 }
 
