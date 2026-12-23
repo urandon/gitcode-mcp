@@ -42,7 +42,7 @@ func TestSolveEDAReportsCrossingCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Rounds != edaRefinementRounds || result.CrossingsBefore != before {
+	if result.Rounds != edaRefinementRounds || result.CrossingsBefore != before || !result.CrossingsMeasured {
 		t.Fatalf("unexpected placement stats: %+v", result)
 	}
 	if result.CrossingsAfter >= result.CrossingsBefore {

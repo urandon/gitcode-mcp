@@ -589,7 +589,7 @@
           throw new Error(message || `Layout request failed (${response.status}).`);
         }
         const layout = (data as {
-          result?: { layout?: { columns: number; rows: number; twl_before: number; twl_after: number; swaps: number; rounds?: number; crossings_before?: number; crossings_after?: number; nodes: Array<{ id: string; x: number; y: number }> } };
+          result?: { layout?: { columns: number; rows: number; twl_before: number; twl_after: number; swaps: number; rounds?: number; crossings_before?: number; crossings_after?: number; crossings_measured?: boolean; nodes: Array<{ id: string; x: number; y: number }> } };
         }).result?.layout;
         if (!layout || !Array.isArray(layout.nodes) || layout.nodes.length !== requestNodes.length) {
           throw new Error('The layout response was incomplete.');
@@ -602,7 +602,7 @@
           node.vx = 0;
           node.vy = 0;
         }
-        const crossings = layout.crossings_before && typeof layout.crossings_after === 'number'
+        const crossings = layout.crossings_measured && typeof layout.crossings_before === 'number' && typeof layout.crossings_after === 'number'
           ? ` · crossings ${num(layout.crossings_before)} → ${num(layout.crossings_after)}`
           : '';
         layoutNotice = `EDA-like (experimental) · Go backend: Force placement → grid legalization → TWL swaps · ${layout.columns}×${layout.rows} grid · TWL ${num(Math.round(layout.twl_before))} → ${num(Math.round(layout.twl_after))} · ${layout.rounds ?? 1} placement passes · ${num(layout.swaps)} swaps${crossings}.`;

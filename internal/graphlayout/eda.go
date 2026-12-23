@@ -37,17 +37,18 @@ type Edge struct {
 }
 
 type Result struct {
-	Algorithm       string  `json:"algorithm"`
-	Cell            float64 `json:"cell"`
-	Columns         int     `json:"columns"`
-	Rows            int     `json:"rows"`
-	TWLBefore       float64 `json:"twl_before"`
-	TWLAfter        float64 `json:"twl_after"`
-	Swaps           int     `json:"swaps"`
-	Rounds          int     `json:"rounds,omitempty"`
-	CrossingsBefore int     `json:"crossings_before,omitempty"`
-	CrossingsAfter  int     `json:"crossings_after,omitempty"`
-	Nodes           []Node  `json:"nodes"`
+	Algorithm         string  `json:"algorithm"`
+	Cell              float64 `json:"cell"`
+	Columns           int     `json:"columns"`
+	Rows              int     `json:"rows"`
+	TWLBefore         float64 `json:"twl_before"`
+	TWLAfter          float64 `json:"twl_after"`
+	Swaps             int     `json:"swaps"`
+	Rounds            int     `json:"rounds,omitempty"`
+	CrossingsBefore   int     `json:"crossings_before"`
+	CrossingsAfter    int     `json:"crossings_after"`
+	CrossingsMeasured bool    `json:"crossings_measured"`
+	Nodes             []Node  `json:"nodes"`
 }
 
 type candidate struct {
@@ -465,16 +466,17 @@ func SolveEDAContext(ctx context.Context, nodes []Node, edges []Edge, cell float
 		}
 	}
 	return Result{
-		Algorithm:       "eda",
-		Cell:            cell,
-		Columns:         columns,
-		Rows:            rows,
-		TWLBefore:       before,
-		TWLAfter:        after,
-		Swaps:           swaps,
-		Rounds:          rounds,
-		CrossingsBefore: crossingsBefore,
-		CrossingsAfter:  crossingsAfter,
-		Nodes:           arrangement,
+		Algorithm:         "eda",
+		Cell:              cell,
+		Columns:           columns,
+		Rows:              rows,
+		TWLBefore:         before,
+		TWLAfter:          after,
+		Swaps:             swaps,
+		Rounds:            rounds,
+		CrossingsBefore:   crossingsBefore,
+		CrossingsAfter:    crossingsAfter,
+		CrossingsMeasured: crossingsOK,
+		Nodes:             arrangement,
 	}, nil
 }
