@@ -1,11 +1,28 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { Search } from '@lucide/svelte';
+  import { Maximize2, Minimize2, Search } from '@lucide/svelte';
   import { select } from 'd3-selection';
   import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
   import { collapseCommentGraph, COMMENT_KINDS } from './commentCollapse';
   import { convexHull, detectCommunities } from './graphCommunities';
+  import {
+    TIME_FIELD_ALPHA,
+    createdAtMs,
+    formatTimelineDate,
+    formatTimelineTick,
+    graphNodeFill,
+    hilbertIndexToXY,
+    hilbertSideForCount,
+    lifecycleClass,
+    nodeShape,
+    orderByCreation,
+    timeFieldCss,
+    timeFieldRgb,
+    updatedAtMs,
+    type LifecycleClass,
+    type TimedGraphNode,
+  } from './graphTime';
 
   interface Props {
     cacheRef: string;
@@ -13,6 +30,8 @@
     csrfToken: string;
     lastSync?: string;
     onOpenMaintenance: () => void;
+    focusMode?: boolean;
+    onFocusChange?: (focused: boolean) => void;
   }
 
   interface GraphFacet {
@@ -32,11 +51,8 @@
     mention_backfill_limited: number;
   }
 
-  interface GraphNode {
-    id: string;
-    kind: string;
+  interface GraphNode extends TimedGraphNode {
     title: string;
-    status: string;
     path: string;
   }
 
@@ -70,6 +86,7 @@
     storedIn: number;
     storedOut: number;
     radius: number;
+    baseRadius: number;
     x: number;
     y: number;
   }
@@ -87,14 +104,14 @@
 
   const CORE_KINDS = new Set(['issue', 'pull_request', 'milestone']);
   const DEFAULT_LAYERS: Record<string, boolean> = { mention: true, parent: true, milestone: true };
-  const KIND_META: Record<string, { label: string; color: string }> = {
-    issue: { label: 'issue', color: '#2d68a6' },
-    pull_request: { label: 'pull request', color: '#b95c2e' },
-    milestone: { label: 'milestone', color: '#26836a' },
-    issue_comment: { label: 'issue comment', color: '#7098c7' },
-    pr_comment: { label: 'PR comment', color: '#c89778' },
-    wiki: { label: 'wiki', color: '#7769ac' },
-    label: { label: 'label', color: '#748293' },
+  const KIND_META: Record<string, { label: string }> = {
+    issue: { label: 'issue' },
+    pull_request: { label: 'pull request' },
+    milestone: { label: 'milestone' },
+    issue_comment: { label: 'issue comment' },
+    pr_comment: { label: 'PR comment' },
+    wiki: { label: 'wiki' },
+    label: { label: 'label' },
   };
   const EDGE_COLORS: Record<string, string> = { mention: '#6d85a0', parent: '#8f75b2', milestone: '#26836a' };
   const LAYER_ORDER = ['mention', 'parent', 'milestone'];
@@ -105,8 +122,59 @@
   const COMPONENT_GAP = 72;
   const EDA_CELL = 42;
   const EDA_NODE_LIMIT = 2000;
+  const TIME_FIELD_LEGEND_STOPS = Array.from({ length: 9 }, (_, index) => {
+    const [red, green, blue] = timeFieldRgb(index / 8);
+    return `rgb(${red}, ${green}, ${blue})`;
+  });
 
-  let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance }: Props = $props();
+  type LayoutMode = 'components' | 'force' | 'eda' | 'clustered' | 'timeline' | 'hilbert';
+
+  interface TimelineLaneVisual {
+    key: LifecycleClass;
+    label: string;
+    detail: string;
+    top: number;
+    bottom: number;
+    count: number;
+  }
+
+  interface TimelineLayoutVisual {
+    kind: 'timeline';
+    canvasWidth: number;
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    scaleMin: number;
+    scaleMax: number;
+    minTime: number;
+    maxTime: number;
+    lanes: TimelineLaneVisual[];
+    ticks: Array<{ time: number; label: string }>;
+  }
+
+  interface HilbertLayoutVisual {
+    kind: 'hilbert';
+    side: number;
+    left: number;
+    top: number;
+    box: number;
+    step: number;
+    block: number;
+    blockSize: number;
+    field: number[];
+  }
+
+  type TimeLayoutVisual = TimelineLayoutVisual | HilbertLayoutVisual;
+
+  interface GraphBounds {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }
+
+  let { cacheRef, repoId, csrfToken, lastSync = '', onOpenMaintenance, focusMode = false, onFocusChange = () => {} }: Props = $props();
 
   let phase = $state<'loading' | 'paging' | 'layout' | 'ready' | 'empty' | 'error'>('loading');
   let loadError = $state('');
@@ -124,12 +192,14 @@
   let layers = $state<Record<string, boolean>>({ ...DEFAULT_LAYERS });
   let searchText = $state('');
   let labelsShown = $state(0);
-  let layoutMode = $state<'components' | 'force' | 'eda' | 'clustered'>('force');
+  let layoutMode = $state<LayoutMode>('force');
   let clusterHulls: Array<{ points: Array<{ x: number; y: number }>; hue: number }> = [];
   let clusterByNode: Map<string, number> = new Map();
   let forceSnapshot: Map<string, { x: number; y: number }> = new Map();
   let forceLayoutRuns = $state(0);
   let layoutNotice = $state('');
+  let timeLayout = $state.raw<TimeLayoutVisual | null>(null);
+  let fitBounds = $state.raw<GraphBounds | null>(null);
   let edaRequestSequence = 0;
   let edaRequestController: AbortController | null = null;
   let collapseComments = $state(true);
@@ -147,6 +217,8 @@
   let transform: ZoomTransform = zoomIdentity;
   let width = 0;
   let height = 0;
+  let lastResizeWidth = 0;
+  let lastResizeHeight = 0;
   let dpr = 1;
   let gestureStartScale = 1;
   let gestureStartZoom = 1;
@@ -210,6 +282,29 @@
     layers[edge.edge_type] !== false &&
     visibleNodeIds.has(edge.source_id) &&
     visibleNodeIds.has(edge.target_id)));
+  let lifecycleCounts = $derived.by(() => {
+    const result: Record<LifecycleClass, number> = { 'non-terminal': 0, terminal: 0, unknown: 0 };
+    for (const node of visibleNodes) result[lifecycleClass(node)] += 1;
+    return result;
+  });
+  let statusCounts = $derived.by(() => {
+    const result: Record<string, number> = {};
+    for (const node of visibleNodes) {
+      const status = node.status.trim().toLowerCase() || 'unknown';
+      result[status] = (result[status] ?? 0) + 1;
+    }
+    return result;
+  });
+  let visibleTimeRange = $derived.by(() => {
+    const times = visibleNodes.map((node) => createdAtMs(node)).filter((value): value is number => value !== null);
+    return times.length ? { min: Math.min(...times), max: Math.max(...times) } : null;
+  });
+  let timelineSummaryText = $derived.by(() => {
+    const range = visibleTimeRange
+      ? `${formatTimelineDate(visibleTimeRange.min)} to ${formatTimelineDate(visibleTimeRange.max)}`
+      : 'creation range unavailable';
+    return `Lifecycle timeline · ${num(visibleNodes.length)} nodes · ${range}. Non-terminal ${num(lifecycleCounts['non-terminal'])} · terminal ${num(lifecycleCounts.terminal)} · unknown ${num(lifecycleCounts.unknown)}. Open ${num(statusCounts.open ?? 0)} · merged ${num(statusCounts.merged ?? 0)} · closed ${num(statusCounts.closed ?? 0)}. Terminal means issue closed or pull request merged/closed; PR closed and merged remain distinct by lightness.`;
+  });
   let rankedVisible = $derived.by(() => [...visibleNodes].sort((a, b) =>
     b.degree - a.degree || a.id.localeCompare(b.id)));
   let topConnected = $derived.by(() => [...allNodes].sort((a, b) =>
@@ -275,6 +370,7 @@
       storedIn: 0,
       storedOut: 0,
       radius: 3,
+      baseRadius: 3,
       x: Number.NaN,
       y: Number.NaN,
     }));
@@ -307,6 +403,7 @@
     for (const node of nodes) {
       node.uniqueNeighborDegree = neighbors.get(node.id)?.size ?? 0;
       node.radius = Math.min(26, 2.8 + Math.sqrt(node.degree) * 1.05);
+      node.baseRadius = node.radius;
     }
     allNodes = nodes;
     edgeList = rebuilt.edges;
@@ -525,6 +622,195 @@
     }
   }
 
+  function timelineX(layout: TimelineLayoutVisual, time: number): number {
+    return layout.left + ((time - layout.scaleMin) / Math.max(1, layout.scaleMax - layout.scaleMin)) * (layout.right - layout.left);
+  }
+
+  function timelineTicks(layout: TimelineLayoutVisual): Array<{ time: number; label: string }> {
+    const candidates = new Set<number>([layout.minTime, layout.maxTime]);
+    const first = new Date(layout.minTime);
+    let boundary = Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 1);
+    while (boundary < layout.maxTime) {
+      if (boundary > layout.minTime) candidates.add(boundary);
+      const date = new Date(boundary);
+      boundary = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+    }
+    const selected: Array<{ time: number; label: string }> = [];
+    for (const time of [...candidates].sort((left, right) => left - right)) {
+      const x = timelineX(layout, time);
+      if (selected.length === 0 || x - timelineX(layout, selected[selected.length - 1].time) >= 48) {
+        selected.push({ time, label: formatTimelineTick(time) });
+      }
+    }
+    const last = selected[selected.length - 1];
+    if (last && last.time !== layout.maxTime) {
+      if (timelineX(layout, layout.maxTime) - timelineX(layout, last.time) < 36) selected.pop();
+      selected.push({ time: layout.maxTime, label: formatTimelineTick(layout.maxTime) });
+    }
+    return selected;
+  }
+
+  function layoutTimeline(): void {
+    if (visibleNodes.length === 0) return;
+    const canvasWidth = Math.max(320, width || 720);
+    const canvasHeight = Math.max(360, height || 560);
+    const left = Math.min(150, Math.max(112, canvasWidth * 0.2));
+    const right = canvasWidth - 16;
+    const top = 48;
+    const bottom = canvasHeight - 16;
+    const laneDefinitions: Array<{ key: LifecycleClass; label: string; detail: string }> = [
+      { key: 'non-terminal', label: 'NON-TERMINAL', detail: 'open' },
+      { key: 'terminal', label: 'TERMINAL', detail: 'closed · merged' },
+      { key: 'unknown', label: 'UNKNOWN STATUS', detail: 'other status' },
+    ];
+    const lanes = laneDefinitions
+      .map((definition) => ({
+        ...definition,
+        members: visibleNodes.filter((node) => lifecycleClass(node) === definition.key),
+      }))
+      .filter((lane) => lane.key !== 'unknown' || lane.members.length > 0);
+    const weights = lanes.map((lane) => Math.max(1, Math.sqrt(lane.members.length)));
+    const totalWeight = weights.reduce((total, weight) => total + weight, 0);
+    const gap = 14;
+    const available = Math.max(80, bottom - top - gap * (lanes.length - 1));
+    const visualLanes: TimelineLaneVisual[] = [];
+    let cursorY = top;
+    for (let index = 0; index < lanes.length; index += 1) {
+      const height = available * weights[index] / totalWeight;
+      visualLanes.push({
+        key: lanes[index].key,
+        label: lanes[index].label,
+        detail: lanes[index].detail,
+        top: cursorY,
+        bottom: cursorY + height,
+        count: lanes[index].members.length,
+      });
+      cursorY += height + gap;
+    }
+
+    const createdTimes = visibleNodes.map((node) => createdAtMs(node));
+    if (createdTimes.some((time) => time === null)) return;
+    const minTime = Math.min(...(createdTimes as number[]));
+    const maxTime = Math.max(...(createdTimes as number[]));
+    const activityMax = Math.max(maxTime, ...visibleNodes.map((node) => updatedAtMs(node) ?? 0));
+    const day = 86_400_000;
+    const scaleMin = Math.floor(minTime / day) * day;
+    const scaleMax = Math.max(scaleMin + day, Math.ceil((activityMax + 1) / day) * day);
+    const layout: TimelineLayoutVisual = {
+      kind: 'timeline',
+      canvasWidth,
+      left,
+      right,
+      top,
+      bottom,
+      scaleMin,
+      scaleMax,
+      minTime,
+      maxTime,
+      lanes: visualLanes,
+      ticks: [],
+    };
+    const maxDayWidth = Math.max(1, timelineX(layout, scaleMax) - timelineX(layout, scaleMin));
+
+    for (const lane of visualLanes) {
+      const members = lanes.find((candidate) => candidate.key === lane.key)?.members ?? [];
+      const byDay = new Map<string, DrawNode[]>();
+      for (const node of members) {
+        const timestamp = createdAtMs(node);
+        if (timestamp === null) continue;
+        const key = new Date(timestamp).toISOString().slice(0, 10);
+        const group = byDay.get(key);
+        if (group) group.push(node);
+        else byDay.set(key, [node]);
+      }
+      const usableHeight = Math.max(1, lane.bottom - lane.top - 30);
+      for (const [dayKey, group] of [...byDay.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+        group.sort((leftNode, rightNode) =>
+          (createdAtMs(leftNode) ?? 0) - (createdAtMs(rightNode) ?? 0) || leftNode.id.localeCompare(rightNode.id));
+        const dayStart = Date.parse(`${dayKey}T00:00:00Z`);
+        const dayWidth = Math.min(maxDayWidth, Math.max(1, (day / Math.max(1, scaleMax - scaleMin)) * (right - left)));
+        const columns = Math.max(1, Math.min(6, Math.round(dayWidth / 7)));
+        const rows = Math.ceil(group.length / columns);
+        const slotHeight = usableHeight / Math.max(1, rows);
+        const radius = Math.max(1.4, Math.min(9, slotHeight * 0.4, dayWidth / columns * 0.42));
+        const xStart = timelineX(layout, dayStart);
+        for (let index = 0; index < group.length; index += 1) {
+          const node = group[index];
+          node.x = xStart + ((index % columns) + 0.5) * dayWidth / columns;
+          node.y = lane.top + 30 + (Math.floor(index / columns) + 0.5) * slotHeight;
+          node.vx = 0;
+          node.vy = 0;
+          node.radius = Math.min(node.baseRadius, radius);
+        }
+      }
+    }
+    layout.ticks = timelineTicks(layout);
+    timeLayout = layout;
+    fitBounds = { minX: 0, minY: 0, maxX: canvasWidth, maxY: canvasHeight };
+    layoutNotice = 'Lifecycle timeline: x = created_at; faint bars extend to updated_at. Terminal is defined per kind.';
+  }
+
+  function layoutHilbert(): void {
+    if (visibleNodes.length === 0) return;
+    const canvasWidth = Math.max(320, width || 720);
+    const canvasHeight = Math.max(360, height || 560);
+    const side = hilbertSideForCount(visibleNodes.length);
+    const cellCount = side * side;
+    const ordered = orderByCreation(visibleNodes);
+    const top = 44;
+    const box = Math.max(120, Math.min(canvasWidth - 32, canvasHeight - top - 26));
+    const left = (canvasWidth - box) / 2;
+    const step = box / side;
+    // Keep roughly 8×8 field regions on large squares while still exposing a
+    // regional creation-time field on small graphs (where a fixed 8×8-cell
+    // block would collapse the whole square to one color).
+    const block = Math.min(8, Math.max(1, Math.floor(side / 8)));
+    const blocksPerSide = side / block;
+    const maxRadius = Math.min(10.5, step * 0.42);
+    ordered.forEach((node, index) => {
+      const cellIndex = Math.min(cellCount - 1, Math.floor((index + 0.5) * cellCount / ordered.length));
+      const [column, row] = hilbertIndexToXY(side, cellIndex);
+      node.x = left + (column + 0.5) * step;
+      node.y = top + (row + 0.5) * step;
+      node.vx = 0;
+      node.vy = 0;
+      node.radius = Math.min(node.baseRadius, maxRadius);
+    });
+
+    const createdTimes = ordered.map((node) => createdAtMs(node) as number);
+    const minTime = Math.min(...createdTimes);
+    const maxTime = Math.max(...createdTimes);
+    const fractions = Array.from({ length: cellCount }, (_, index) => {
+      if (minTime === maxTime || ordered.length === 1) return 0.5;
+      const position = ((index + 0.5) / cellCount) * (ordered.length - 1);
+      const lower = Math.floor(position);
+      const upper = Math.min(ordered.length - 1, lower + 1);
+      const time = createdTimes[lower] + (createdTimes[upper] - createdTimes[lower]) * (position - lower);
+      return (time - minTime) / Math.max(1, maxTime - minTime);
+    });
+    const sums = new Array<number>(blocksPerSide * blocksPerSide).fill(0);
+    const counts = new Array<number>(blocksPerSide * blocksPerSide).fill(0);
+    for (let index = 0; index < cellCount; index += 1) {
+      const [column, row] = hilbertIndexToXY(side, index);
+      const blockIndex = Math.floor(column / block) + Math.floor(row / block) * blocksPerSide;
+      sums[blockIndex] += fractions[index];
+      counts[blockIndex] += 1;
+    }
+    timeLayout = {
+      kind: 'hilbert',
+      side,
+      left,
+      top,
+      box,
+      step,
+      block,
+      blockSize: block * step,
+      field: sums.map((sum, index) => sum / Math.max(1, counts[index])),
+    };
+    fitBounds = { minX: left - 12, minY: top - 24, maxX: left + box + 12, maxY: top + box + 20 };
+    layoutNotice = `Hilbert curve: ${num(visibleNodes.length)} nodes in created_at order (id tie-break) · ${side}×${side} cells · ${block}×${block}-cell creation-time field in HSLuv (alpha ${TIME_FIELD_ALPHA}; edges 0.28+).`;
+  }
+
   function runForceLayout(): void {
     for (const node of allNodes) {
       node.x = Number.NaN;
@@ -624,6 +910,9 @@
     clusterByNode = new Map();
     if (allNodes.length === 0) return;
     layoutNotice = '';
+    timeLayout = null;
+    fitBounds = null;
+    for (const node of allNodes) node.radius = node.baseRadius;
     if (scope === 'ego' && selectedId && byId.has(selectedId)) {
       layoutEgoRadial(selectedId);
     } else if (layoutMode === 'force') {
@@ -636,6 +925,16 @@
         if (!restoreForceSnapshot()) runForceLayout();
       } else {
         layoutEdaOverview(edaRequestSequence);
+      }
+    } else if (layoutMode === 'timeline' || layoutMode === 'hilbert') {
+      if (visibleNodes.some((node) => createdAtMs(node) === null)) {
+        const missing = visibleNodes.filter((node) => createdAtMs(node) === null).length;
+        layoutNotice = `${layoutMode === 'timeline' ? 'Lifecycle timeline' : 'Hilbert curve'} needs a valid created_at for every visible entity; ${num(missing)} missing or invalid. Showing Force instead.`;
+        if (!restoreForceSnapshot()) runForceLayout();
+      } else if (layoutMode === 'timeline') {
+        layoutTimeline();
+      } else {
+        layoutHilbert();
       }
     } else {
       layoutComponents(visibleNodes, visibleEdges);
@@ -935,15 +1234,17 @@
 
   function fitView(): void {
     if (!visibleNodes.length || width < 2 || height < 2) return;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const node of visibleNodes) {
-      minX = Math.min(minX, node.x - node.radius);
-      minY = Math.min(minY, node.y - node.radius);
-      maxX = Math.max(maxX, node.x + node.radius);
-      maxY = Math.max(maxY, node.y + node.radius);
+    let minX = fitBounds?.minX ?? Infinity;
+    let minY = fitBounds?.minY ?? Infinity;
+    let maxX = fitBounds?.maxX ?? -Infinity;
+    let maxY = fitBounds?.maxY ?? -Infinity;
+    if (!fitBounds) {
+      for (const node of visibleNodes) {
+        minX = Math.min(minX, node.x - node.radius);
+        minY = Math.min(minY, node.y - node.radius);
+        maxX = Math.max(maxX, node.x + node.radius);
+        maxY = Math.max(maxY, node.y + node.radius);
+      }
     }
     const pad = 46;
     const k = Math.min(1.7, Math.max(0.03, Math.min(
@@ -988,7 +1289,13 @@
       canvas.width = pixelWidth;
       canvas.height = pixelHeight;
     }
+    const resized = width !== lastResizeWidth || height !== lastResizeHeight;
+    lastResizeWidth = width;
+    lastResizeHeight = height;
     scheduleDraw();
+    if (resized && phase === 'ready' && timeLayout) {
+      requestAnimationFrame(() => fitView());
+    }
   }
 
   function scheduleDraw(): void {
@@ -1002,6 +1309,105 @@
 
   function screenRadius(node: DrawNode, k: number): number {
     return Math.max(node.radius * 0.85, 1.25 / Math.sqrt(Math.max(k, 0.01)));
+  }
+
+  function traceNodeShape(context: CanvasRenderingContext2D, node: DrawNode, radius: number): void {
+    context.beginPath();
+    if (nodeShape(node.kind) === 'diamond') {
+      context.moveTo(node.x, node.y - radius * 1.14);
+      context.lineTo(node.x + radius * 1.14, node.y);
+      context.lineTo(node.x, node.y + radius * 1.14);
+      context.lineTo(node.x - radius * 1.14, node.y);
+      context.closePath();
+    } else if (nodeShape(node.kind) === 'square') {
+      context.rect(node.x - radius, node.y - radius, radius * 2, radius * 2);
+    } else {
+      context.arc(node.x, node.y, radius, 0, Math.PI * 2);
+    }
+  }
+
+  function drawTimelineBackdrop(
+    context: CanvasRenderingContext2D,
+    layout: TimelineLayoutVisual,
+    textColor: string,
+  ): void {
+    const k = transform.k;
+    context.save();
+    for (const lane of layout.lanes) {
+      context.globalAlpha = lane.key === 'terminal' ? 0.022 : 0.04;
+      context.fillStyle = textColor;
+      context.fillRect(12, lane.top, layout.canvasWidth - 24, lane.bottom - lane.top);
+      context.globalAlpha = 0.09;
+      context.strokeStyle = textColor;
+      context.lineWidth = Math.max(0.5, 1 / k);
+      context.strokeRect(12, lane.top, layout.canvasWidth - 24, lane.bottom - lane.top);
+    }
+
+    context.textBaseline = 'top';
+    context.fillStyle = textColor;
+    context.font = `600 ${10 / k}px Inter, system-ui, -apple-system, sans-serif`;
+    for (const tick of layout.ticks) {
+      const x = timelineX(layout, tick.time);
+      context.globalAlpha = 0.12;
+      context.strokeStyle = textColor;
+      context.lineWidth = Math.max(0.5, 1 / k);
+      context.beginPath();
+      context.moveTo(x, layout.top - 9);
+      context.lineTo(x, layout.bottom);
+      context.stroke();
+      context.globalAlpha = 0.58;
+      context.textAlign = tick.time === layout.maxTime ? 'right' : 'left';
+      context.fillText(tick.label, x + (tick.time === layout.maxTime ? -3 : 3), 21);
+    }
+
+    context.textAlign = 'left';
+    for (const lane of layout.lanes) {
+      const labelWidth = Math.max(10, layout.left - 32);
+      context.globalAlpha = 0.78;
+      context.font = `700 ${10 / k}px Inter, system-ui, -apple-system, sans-serif`;
+      context.fillText(lane.label, 22, lane.top + 8, labelWidth);
+      if (lane.bottom - lane.top > 32) {
+        context.globalAlpha = 0.5;
+        context.font = `500 ${9 / k}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        context.fillText(`${num(lane.count)} · ${lane.detail}`, 22, lane.top + 21, labelWidth);
+      }
+    }
+
+    for (const node of visibleNodes) {
+      const start = createdAtMs(node);
+      const end = updatedAtMs(node);
+      if (start === null || end === null || end <= start) continue;
+      context.globalAlpha = 0.14;
+      context.strokeStyle = graphNodeFill(node);
+      context.lineWidth = Math.max(0.5, (0.55 + Math.min(1, Math.log2(Math.max(1, node.degree) + 1) * 0.12)) / k);
+      context.beginPath();
+      context.moveTo(node.x, node.y);
+      context.lineTo(timelineX(layout, end), node.y);
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawHilbertField(context: CanvasRenderingContext2D, layout: HilbertLayoutVisual, textColor: string): void {
+    const sideBlocks = layout.side / layout.block;
+    for (let row = 0; row < sideBlocks; row += 1) {
+      for (let column = 0; column < sideBlocks; column += 1) {
+        const fraction = layout.field[column + row * sideBlocks] ?? 0;
+        context.fillStyle = timeFieldCss(fraction);
+        context.fillRect(
+          layout.left + column * layout.blockSize,
+          layout.top + row * layout.blockSize,
+          layout.blockSize + 0.35,
+          layout.blockSize + 0.35,
+        );
+      }
+    }
+    context.save();
+    context.globalAlpha = 0.18;
+    context.strokeStyle = textColor;
+    context.lineWidth = Math.max(0.5, 1 / transform.k);
+    context.strokeRect(layout.left, layout.top, layout.box, layout.box);
+    context.restore();
   }
 
   function draw(): void {
@@ -1018,6 +1424,9 @@
     context.save();
     context.translate(transform.x, transform.y);
     context.scale(k, k);
+
+    if (timeLayout?.kind === 'timeline') drawTimelineBackdrop(context, timeLayout, textColor);
+    else if (timeLayout?.kind === 'hilbert') drawHilbertField(context, timeLayout, textColor);
 
     for (const hull of clusterHulls) {
       context.beginPath();
@@ -1101,20 +1510,16 @@
       context.globalAlpha = 1;
     }
 
-    const nodeGroups = new Map<string, DrawNode[]>();
     for (const node of visibleNodes) {
-      const list = nodeGroups.get(node.kind);
-      if (list) list.push(node);
-      else nodeGroups.set(node.kind, [node]);
-    }
-    for (const [kind, group] of nodeGroups) {
-      context.beginPath();
-      for (const node of group) {
-        context.moveTo(node.x + screenRadius(node, k), node.y);
-        context.arc(node.x, node.y, screenRadius(node, k), 0, Math.PI * 2);
-      }
-      context.fillStyle = KIND_META[kind]?.color || '#748293';
+      const radius = screenRadius(node, k);
+      traceNodeShape(context, node, radius);
+      context.fillStyle = graphNodeFill(node);
       context.fill();
+      context.globalAlpha = 0.55;
+      context.strokeStyle = textColor;
+      context.lineWidth = Math.max(0.4, 0.55 / k);
+      context.stroke();
+      context.globalAlpha = 1;
     }
 
     for (const id of [selectedId, hoveredId]) {
@@ -1251,9 +1656,15 @@
 
   onMount(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      const editable = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      if (event.key.toLowerCase() === 'f' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !editable) {
+        event.preventDefault();
+        onFocusChange(!focusMode);
+        return;
+      }
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (editable) return;
       event.preventDefault();
       searchInput?.focus();
       searchInput?.select();
@@ -1272,8 +1683,11 @@
   });
 </script>
 
-<section class="repository-section graph-explorer" aria-labelledby="graph-title"
-  data-layout-mode={layoutMode} data-force-layout-runs={forceLayoutRuns}>
+<section class="repository-section graph-explorer" class:graph-focus={focusMode} aria-labelledby="graph-title"
+  data-layout-mode={layoutMode} data-force-layout-runs={forceLayoutRuns}
+  data-time-layout={timeLayout?.kind ?? 'none'}
+  data-time-field={timeLayout?.kind === 'hilbert' ? 'hsluv' : 'none'}
+  data-hilbert-side={timeLayout?.kind === 'hilbert' ? timeLayout.side : undefined}>
   <div class="section-heading">
     <div>
       <p class="section-kicker">BOUNDED CACHE GRAPH</p>
@@ -1287,6 +1701,14 @@
         <div><dt>Self-mentions excluded</dt><dd>{num(counts?.self_mentions ?? 0)}</dd></div>
       </dl>
     {/if}
+  </div>
+
+  <div class="graph-focus-bar">
+    {#if focusMode}<p class="helper">Focus graph hides Admin navigation and the entity inspector. Filters, selection, and zoom stay in place.</p>{/if}
+    <button type="button" class="graph-focus-toggle" aria-pressed={focusMode} aria-controls="graph-title"
+      title={focusMode ? 'Exit focus graph (F)' : 'Focus graph (F)'} onclick={() => onFocusChange(!focusMode)}>
+      {#if focusMode}<Minimize2 size={14} aria-hidden="true" /> Exit focus{:else}<Maximize2 size={14} aria-hidden="true" /> Focus graph{/if}
+    </button>
   </div>
 
   {#if phase === 'loading' || phase === 'paging' || phase === 'layout'}
@@ -1383,12 +1805,49 @@
             <option value="clustered">Clustered force (experimental)</option>
             <option value="components">Components + BFS (experimental)</option>
             <option value="eda">EDA-like (experimental)</option>
+            <option value="timeline">Lifecycle timeline</option>
+            <option value="hilbert">Hilbert curve — HSLuv time field</option>
           </select>
         </label>
         {#if layoutNotice}<p class="helper graph-layout-notice" role="status">{layoutNotice}</p>{/if}
         <button type="button" class="text-action" onclick={resetView}>Reset filters and view</button>
       </div>
     </div>
+
+    <div class="graph-legend" aria-label="Graph encoding legend">
+      <span class="graph-legend-title">Encoding</span>
+      <span class="graph-legend-item"><i class="graph-legend-shape issue" aria-hidden="true"></i>issue · circle</span>
+      <span class="graph-legend-item"><i class="graph-legend-shape pr" aria-hidden="true"></i>pull request · diamond</span>
+      <span class="graph-legend-item"><i class="graph-legend-shape milestone" aria-hidden="true"></i>milestone · square</span>
+      <span class="graph-legend-divider" aria-hidden="true"></span>
+      <span class="graph-legend-title">Exact status · lightness</span>
+      <span class="graph-legend-item"><i class="graph-legend-status status-open" aria-hidden="true"></i>open {num(statusCounts.open ?? 0)}</span>
+      <span class="graph-legend-item"><i class="graph-legend-status status-merged" aria-hidden="true"></i>merged {num(statusCounts.merged ?? 0)}</span>
+      <span class="graph-legend-item"><i class="graph-legend-status status-closed" aria-hidden="true"></i>closed {num(statusCounts.closed ?? 0)}</span>
+    </div>
+
+    {#if timeLayout?.kind === 'timeline'}
+      <p class="graph-time-summary" role="status">{timelineSummaryText}</p>
+    {/if}
+    {#if timeLayout?.kind === 'hilbert'}
+      <div class="graph-time-legend" role="group" aria-label="Creation-time field legend">
+        <span>Creation-time field · HSLuv lightness</span>
+        <span class="graph-time-ramp">
+          <svg class="graph-time-gradient" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="graph-time-field-gradient" x1="0" y1="0" x2="1" y2="0">
+                {#each TIME_FIELD_LEGEND_STOPS as color, index}
+                  <stop offset={`${index / (TIME_FIELD_LEGEND_STOPS.length - 1) * 100}%`} stop-color={color}></stop>
+                {/each}
+              </linearGradient>
+            </defs>
+            <rect width="100" height="10" fill="url(#graph-time-field-gradient)"></rect>
+          </svg>
+          <span class="graph-time-extent"><span>earlier</span><span>later</span></span>
+        </span>
+        <span class="graph-time-hilbert">Hilbert cells {timeLayout.side} × {timeLayout.side} · background alpha {TIME_FIELD_ALPHA} · edges 0.28+</span>
+      </div>
+    {/if}
 
     <div class="graph-layout">
       <div class="graph-stage-column">
@@ -1408,7 +1867,7 @@
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>
-        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout. Clustered force uses Louvain local-moving communities, per-cluster packing anchors, collision, and translucent community hulls; Components + BFS packs weak components as BFS-ordered grids. The EDA-like overview starts from Force, then alternates neighbor-centroid LSAP grid legalization rounds with bounded TWL swap passes and reports crossing counts for bounded edge sets (straight edges, no router). The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
+        <p id="graph-canvas-help" class="helper">The canvas is keyboard-operable: use arrow keys to move the candidate ring, Enter to select, and Escape to clear. Drag the background to pan and use the mouse wheel, trackpad pinch, or zoom buttons to zoom. With comment collapse on, issue-comment and PR-comment nodes become weighted mention edges from their parent issue or PR; wider mention edges mean more comments cite the same target. The default Force overview is a one-shot deterministic d3-force layout. Clustered force uses Louvain local-moving communities, per-cluster packing anchors, collision, and translucent community hulls; Components + BFS packs weak components as BFS-ordered grids. The EDA-like overview starts from Force, then alternates neighbor-centroid LSAP grid legalization rounds with bounded TWL swap passes and reports crossing counts for bounded edge sets (straight edges, no router). The Lifecycle timeline uses created_at for horizontal position and updated_at for faint lifetime bars, with separate non-terminal, terminal, and (when present) unknown-status lanes. The Hilbert curve is the only space-filling layout: nodes follow created_at order with an id tie-break through a Hilbert traversal, and its background field averages creation time per block using an HSLuv lightness ramp. Kind uses hue and shape; exact status uses lightness. Missing or invalid creation timestamps fall back to Force with a visible notice. The neighborhood view places the selected entity at the center with its neighbors on radial rings. Positions are not a semantic coordinate system or saved layout. Self-mentions are excluded from connectivity. Parent and mention edges with the same endpoints remain distinct.</p>
         {#if visibleNodes.length === 0}
           <p class="graph-no-visible" role="status">No nodes match the current scope, kind, and layer filters. Reset filters or choose “All”.</p>
         {/if}
@@ -1489,7 +1948,27 @@
   .graph-freshness strong { color: var(--text); font-size: 12px; }
   .graph-freshness code, .graph-detail code, .graph-neighbor small { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .graph-freshness .text-action { flex: none; }
+  .graph-focus-bar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; }
+  .graph-focus-bar .helper { flex: 1; margin: 0; }
+  .graph-focus-toggle { min-height: 32px; padding: 0 11px; border: 1px solid var(--line); border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 11px; font-weight: 650; }
+  .graph-focus-toggle:hover { border-color: var(--accent); }
+  .graph-explorer.graph-focus { margin-top: 0; }
+  .graph-focus .section-heading, .graph-focus .graph-freshness { display: none; }
+  .graph-focus .graph-focus-bar { margin-top: 0; margin-bottom: 7px; }
+  .graph-focus .graph-controls { display: flex; align-items: center; margin-top: 0; padding: 10px 12px; }
+  .graph-focus .graph-controls > :not(.graph-view-controls) { display: none; }
+  .graph-focus .graph-view-controls { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .graph-focus .graph-view-controls .graph-collapse-toggle,
+  .graph-focus .graph-view-controls > .helper:not(.graph-layout-notice) { display: none; }
+  .graph-focus .graph-layout-picker { display: flex; align-items: center; gap: 8px; flex: none; }
+  .graph-focus .graph-layout-picker select { width: auto; max-width: 320px; }
+  .graph-focus .graph-layout-picker + .graph-layout-notice { flex: 1 1 360px; margin: 0; }
+  .graph-focus .graph-view-controls .text-action { flex: none; }
+  .graph-focus .graph-layout { grid-template-columns: minmax(0, 1fr); }
+  .graph-focus .graph-detail { display: none; }
+  .graph-focus .graph-stage { height: max(520px, calc(100vh - 312px)); }
   .graph-controls { display: grid; grid-template-columns: minmax(250px, 1.25fr) minmax(180px, .75fr) minmax(250px, 1fr) minmax(170px, .7fr); gap: 18px; margin-top: 16px; padding: 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .graph-controls > * { min-width: 0; }
   .graph-controls label, .graph-controls legend { color: var(--text); font-size: 11px; font-weight: 650; }
   .graph-controls fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .graph-search { position: relative; min-width: 0; }
@@ -1517,7 +1996,25 @@
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }
   .graph-collapse-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); font-size: 11px; font-weight: 650; }
   .graph-layout-picker { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
-  .graph-layout-picker select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
+  .graph-layout-picker select { width: 100%; min-width: 0; max-width: 100%; min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
+  .graph-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 13px; margin-top: 14px; padding: 9px 12px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--surface); color: var(--muted); font-size: 10px; line-height: 1.4; }
+  .graph-legend-title { color: var(--text); font-size: 10px; font-weight: 700; }
+  .graph-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .graph-legend-shape { width: 10px; height: 10px; display: inline-block; flex: none; }
+  .graph-legend-shape.issue, .graph-legend-status { width: 10px; height: 10px; display: inline-block; flex: none; border-radius: 50%; }
+  .graph-legend-shape.issue { background: hsl(212, 72%, 60%); }
+  .graph-legend-status.status-open { background: hsl(212, 72%, 72%); }
+  .graph-legend-status.status-merged { background: hsl(212, 72%, 56%); }
+  .graph-legend-status.status-closed { background: hsl(212, 72%, 38%); }
+  .graph-legend-shape.pr { background: hsl(157, 72%, 50%); transform: rotate(45deg); }
+  .graph-legend-shape.milestone { background: hsl(43, 72%, 52%); border-radius: 1px; }
+  .graph-legend-divider { width: 1px; height: 15px; flex: none; background: var(--line); }
+  .graph-time-summary { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+  .graph-time-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+  .graph-time-ramp { display: grid; gap: 2px; width: min(250px, 100%); }
+  .graph-time-gradient { display: block; width: 100%; height: 10px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--text) 18%, transparent); border-radius: 3px; }
+  .graph-time-extent { display: flex; justify-content: space-between; color: var(--subtle); font-size: 9px; }
+  .graph-time-hilbert { flex-basis: 100%; color: var(--subtle); }
   .graph-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; margin-top: 16px; align-items: start; }
   .graph-stage-column { min-width: 0; }
   .graph-stage { position: relative; height: min(67vh, 650px); min-height: 410px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background-color: var(--surface); background-image: radial-gradient(var(--line-soft) 1px, transparent 1px); background-size: 19px 19px; }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import './+page.css';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { Activity, AlertTriangle, ArrowLeft, Blocks, CheckCircle2, ChevronRight, CircleGauge, Clipboard, Clock3, Database, FileCheck2, FileText, FolderCog, Gauge, GitFork, HeartPulse, History, Layers3, Monitor, Moon, Power, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal, Sun, Wrench, XCircle, Zap } from '@lucide/svelte';
+  import { Activity, AlertTriangle, ArrowLeft, Blocks, CheckCircle2, ChevronRight, CircleGauge, Clipboard, Clock3, Database, FileCheck2, FileText, FolderCog, Gauge, GitFork, HeartPulse, History, Layers3, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Power, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal, Sun, Wrench, XCircle, Zap } from '@lucide/svelte';
   import { applyTheme, normalizeTheme, themeStorageKey, type Theme } from '$lib/theme';
   import { adminApiVersion, cliHandoff, emptySnapshot, humanize, isSnapshotStale, jobNextAction, laneSummary, relativeAge, type AdminView, type BindingIntent, type BindingPlan, type CacheObservation, type ControlFailure, type ControlReceipt, type Diagnostic, type Job, type JobAction, type JobActionReceipt, type Maintenance, type MaintenanceConflictResolutionPlan, type MaintenanceIntent, type MaintenancePlan, type ObservationSnapshot, type ProviderSmoke, type RAGRepairPlan, type Repository, type RepositoryDocsPlan, type RepositoryDocsSearchResult, type RepositoryTab, type SearchComparison } from '$lib/admin';
   import { searchComparisonNext, searchEmptyMessage, searchPage } from '$lib/admin';
@@ -25,8 +25,11 @@
     { value: 'light' as Theme, label: 'Light', icon: Sun }, { value: 'dark' as Theme, label: 'Dark', icon: Moon }, { value: 'system' as Theme, label: 'System', icon: Monitor }
   ];
   const activeJobStates = new Set(['queued', 'running', 'cancelling']);
+  const navCollapsedStorageKey = 'gitcode-mcp-admin-nav-collapsed';
 
   let theme: Theme = 'system';
+  let navCollapsed = false;
+  let graphFocus = false;
   let active: AdminView = 'Overview';
   let selectedCacheRef = '';
   let selectedRepoID = '';
@@ -357,6 +360,7 @@
   }
 
   function selectView(view: AdminView): void {
+    graphFocus = false;
     active = view;
     if (view !== 'Service' && !snapshot.revision && !loading) void refresh();
     if (view === 'Maintenance') {
@@ -370,10 +374,12 @@
   function changeServiceQuery(next: ServiceQuery): void { serviceQuery = next; serviceQueryInvalid = false; updateLocation(); }
   function changeLocalQuery(next: LocalQuery): void { if (JSON.stringify(localQuery) !== JSON.stringify(next)) { localQuery = next; updateLocation(); } }
   function openObservation(refs: unknown): void {
+    graphFocus = false;
     serviceQuery = refProjection(refs); serviceQueryInvalid = false; active = 'Service';
     requestedRegistrationID = ''; selectedCacheRef = ''; selectedRepoID = ''; selectedJobID = ''; updateLocation();
   }
   function openObservationTarget(target: ObservationTarget): void {
+    graphFocus = false;
     requestedRegistrationID = ''; selectedJobID = ''; selectedCacheRef = ''; selectedRepoID = ''; requestedDocsSourceRef = '';
     if (target.kind === 'job') { active = 'Jobs'; selectedJobID = target.id; }
     else if (target.kind === 'maintenance') { active = 'Maintenance'; requestedRegistrationID = target.id; canonicalizeRegistrationDeepLink(); }
@@ -392,10 +398,10 @@
     if (item.entity_type === 'cache') return snapshot.caches.find(c => c.cache_ref === item.entity_id)?.observation_refs;
     return undefined;
   }
-  function openRepository(cache: CacheObservation, repo: Repository): void { active = 'Caches'; selectedCacheRef = cache.cache_ref; selectedRepoID = repo.repo_id; synchronizeMaintenanceTarget(`${cache.cache_ref}\u0000${repo.repo_id}`); repoTab = 'coverage'; searchComparison = undefined; searchError = ''; providerSmoke = undefined; repairPlan = undefined; repairReceipt = undefined; repositoryDocsResult = undefined; repositoryDocsPlan = undefined; repositoryDocsError = ''; updateLocation(); }
-  function openGraphMaintenance(): void { active = 'Maintenance'; synchronizeMaintenanceTarget(`${selectedCacheRef}\u0000${selectedRepoID}`); updateLocation(); }
-  function closeRepository(): void { selectedRepoID = ''; repoTab = 'coverage'; updateLocation(); }
-  function selectRepositoryTab(value: RepositoryTab): void { repoTab = value; updateLocation(); }
+  function openRepository(cache: CacheObservation, repo: Repository): void { graphFocus = false; active = 'Caches'; selectedCacheRef = cache.cache_ref; selectedRepoID = repo.repo_id; synchronizeMaintenanceTarget(`${cache.cache_ref}\u0000${repo.repo_id}`); repoTab = 'coverage'; searchComparison = undefined; searchError = ''; providerSmoke = undefined; repairPlan = undefined; repairReceipt = undefined; repositoryDocsResult = undefined; repositoryDocsPlan = undefined; repositoryDocsError = ''; updateLocation(); }
+  function openGraphMaintenance(): void { graphFocus = false; active = 'Maintenance'; synchronizeMaintenanceTarget(`${selectedCacheRef}\u0000${selectedRepoID}`); updateLocation(); }
+  function closeRepository(): void { graphFocus = false; selectedRepoID = ''; repoTab = 'coverage'; updateLocation(); }
+  function selectRepositoryTab(value: RepositoryTab): void { if (value !== 'graph') graphFocus = false; repoTab = value; updateLocation(); }
   function selectDiagnosticFilter(value: 'current' | 'recovered' | 'all'): void { diagnosticsFilter = value; updateLocation(); }
   function setJobFilter(kind: 'state' | 'type' | 'cache' | 'repo' | 'failure' | 'sync-health' | 'collection', value: string): void {
     if (kind === 'state') jobStateFilter = value; else if (kind === 'type') jobTypeFilter = value; else if (kind === 'cache') jobCacheFilter = value; else if (kind === 'repo') jobRepoFilter = value; else if (kind === 'failure') jobFailureFilter = value; else if (kind === 'sync-health') jobSyncHealthFilter = value; else jobCollectionFilter = value;
@@ -807,15 +813,20 @@
     } finally { controlRunning = false; }
   }
   function selectTheme(value: Theme): void { theme = value; applyTheme(value); }
+  function toggleNavCollapsed(): void {
+    navCollapsed = !navCollapsed;
+    try { localStorage.setItem(navCollapsedStorageKey, navCollapsed ? '1' : '0'); } catch { /* Storage can be unavailable in a hardened browser. */ }
+  }
   function onPopState(): void {
     hydrateLocation();
+    if (active !== 'Caches' || repoTab !== 'graph' || !selectedRepoID) graphFocus = false;
     if (selectedCacheRef && selectedRepoID) synchronizeMaintenanceTarget(`${selectedCacheRef}\u0000${selectedRepoID}`);
     ensureControlSelections();
     canonicalizeRegistrationDeepLink();
   }
 
   onMount(async () => {
-    theme = normalizeTheme(localStorage.getItem(themeStorageKey)); applyTheme(theme); hydrateLocation(); window.addEventListener('popstate', onPopState);
+    theme = normalizeTheme(localStorage.getItem(themeStorageKey)); applyTheme(theme); navCollapsed = localStorage.getItem(navCollapsedStorageKey) === '1'; hydrateLocation(); window.addEventListener('popstate', onPopState);
     freshnessTimer = window.setInterval(() => { freshnessNow = Date.now(); }, 5_000);
     try { await establishSession(); await readInstancePolicy(); serviceReady = true; if (policyAllows('admin_service_observation', 'service_events')) connectEvents(); if (active !== 'Service') void refresh(); else loading = false; }
     catch (value) { error = value instanceof Error ? value.message : 'Admin session is unavailable.'; loading = false; }
@@ -825,8 +836,8 @@
 
 <svelte:head><title>gitcode-mcp · Local operator console</title></svelte:head>
 
-<div class="shell">
-  <aside class="sidebar">
+<div class="shell" class:nav-collapsed={navCollapsed} class:graph-focus={graphFocus && active === 'Caches' && repoTab === 'graph' && Boolean(selectedRepoID)}>
+  <aside class="sidebar" id="admin-sidebar">
     <a class="brand" href="/" aria-label="gitcode-mcp overview"><span class="brand-mark"><Blocks size={18} strokeWidth={2.2} /></span><span>gitcode-mcp</span></a>
     <nav aria-label="Admin sections">
       {#each navigation as item}<button class:active={active === item.name} aria-current={active === item.name ? 'page' : undefined} onclick={() => selectView(item.name)} title={item.name}><item.icon size={18} strokeWidth={1.8} /><span>{item.name}</span></button>{/each}
@@ -835,7 +846,15 @@
   </aside>
 
   <main>
-    <header class="topbar"><div class="crumb"><span>Admin</span><ChevronRight size={14} /><strong>{active}</strong></div><div class="version">v{snapshot.service.version || 'dev'}</div></header>
+    <header class="topbar">
+      <button type="button" class="nav-toggle" aria-controls="admin-sidebar" aria-expanded={!navCollapsed}
+        aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+        title={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} onclick={toggleNavCollapsed}>
+        {#if navCollapsed}<PanelLeftOpen size={18} aria-hidden="true" />{:else}<PanelLeftClose size={18} aria-hidden="true" />{/if}
+      </button>
+      <div class="crumb"><span>Admin</span><ChevronRight size={14} /><strong>{active}</strong></div>
+      <div class="version">v{snapshot.service.version || 'dev'}</div>
+    </header>
     <section class="content" aria-busy={active !== 'Service' && loading}>
       {#if instancePolicy?.managed}<CapabilityPolicyView policy={instancePolicy} />{/if}
       <!-- Keep only bounded ephemeral editor/retry state across shell sections.
@@ -895,6 +914,7 @@
         {:else if active === 'Caches'}
           {#if selectedCache?.observation_refs}<button class="text-action" onclick={() => openObservation(selectedCache?.observation_refs)}>Observe cache in Service</button>{:else if !selectedCacheRef}{#each snapshot.caches as cache}{#if cache.observation_refs}<button class="text-action" onclick={() => openObservation(cache.observation_refs)}>Observe {cache.cache_ref} in Service</button>{/if}{/each}{/if}
           {#if selectedRepo}
+            <div class="repository-view">
             {#if selectedRepo.observation_refs}<button class="text-action" onclick={() => openObservation(selectedRepo?.observation_refs)}>Observe repository in Service</button>{/if}
             <div class="entity-header"><button class="back-link" onclick={closeRepository}><ArrowLeft size={16} />All caches</button><div class="intro section-intro"><p class="eyebrow">REPOSITORY</p><h1>{selectedRepo.display_name || selectedRepo.repo_id}</h1><p>{selectedCache?.cache_ref} · {selectedRepo.scopes?.join(', ') || 'cached observation'} · {humanize(selectedRepo.binding_state)}</p></div></div>
             <div class="tab-list" role="tablist" aria-label="Repository details">{#each repositoryTabs as tab}<button role="tab" aria-selected={repoTab === tab.value} class:active={repoTab === tab.value} onclick={() => selectRepositoryTab(tab.value)}>{tab.label}</button>{/each}</div>
@@ -1012,10 +1032,11 @@
                 {#if pendingControl === 'rag_repair_apply' && repairPlan}<dialog bind:this={controlDialog} class="confirmation-dialog control-confirmation" aria-labelledby="confirm-rag-repair-title" oncancel={(event) => { event.preventDefault(); void cancelControlConfirmation(); }}><span class="dialog-icon"><Zap size={21} /></span><div><p class="section-kicker">CONFIRM PROVIDER DATA BOUNDARY</p><h2 id="confirm-rag-repair-title">Repair at most {repairPlan.max_chunks} chunks?</h2><p>Current plan state will be checked again. Only this bounded cached-text slice may be sent to the configured embedding provider; no GitCode request or provider setup is allowed.</p><dl><div><dt>Target</dt><dd>{selectedRepo.repo_id}</dd></div><div><dt>Cache</dt><dd>{selectedCache?.cache_ref}</dd></div><div><dt>Plan</dt><dd>{repairPlan.plan_id}</dd></div></dl><div class="dialog-actions"><button onclick={() => void cancelControlConfirmation()} disabled={controlRunning}>Keep current state</button><button bind:this={controlConfirmButton} class="primary-action" onclick={() => void executeControl()} disabled={controlRunning}>{controlRunning ? 'Submitting…' : 'Confirm bounded repair'}</button></div></div></dialog>{/if}
               </section>
             {:else if repoTab === 'graph'}
-              <GraphExplorer cacheRef={selectedCacheRef} repoId={selectedRepoID} csrfToken={csrfToken} lastSync={selectedRepo.recent_sync_events[0]?.completed_at || ''} onOpenMaintenance={openGraphMaintenance} />
+              <GraphExplorer cacheRef={selectedCacheRef} repoId={selectedRepoID} csrfToken={csrfToken} lastSync={selectedRepo.recent_sync_events[0]?.completed_at || ''} onOpenMaintenance={openGraphMaintenance} focusMode={graphFocus} onFocusChange={(focused) => { graphFocus = focused; }} />
             {:else}
               <section class="repository-section" aria-labelledby="activity-title"><div class="section-heading"><div><p class="section-kicker">BOUNDED HISTORY</p><h2 id="activity-title">Repository activity</h2></div></div><div class="activity-columns"><div><h3>Recent sync events</h3>{#if selectedRepo.recent_sync_events.length === 0}<div class="empty-inline"><History size={18} /><div><strong>No retained sync events</strong><span>Coverage may still contain frontier evidence.</span></div></div>{:else}<div class="timeline">{#each selectedRepo.recent_sync_events as event}<article><span class="timeline-mark"></span><div><strong>{humanize(event.kind)}</strong><span>{event.zero_delta ? 'No content delta' : humanize(event.status)}</span></div><time>{new Date(event.completed_at).toLocaleString()}</time></article>{/each}</div>{/if}</div><div><h3>Scoped jobs</h3>{#if scopedJobs.length === 0}<div class="empty-inline"><Clock3 size={18} /><div><strong>No retained jobs</strong><span>No work history for this pair.</span></div></div>{:else}<div class="mini-job-list">{#each scopedJobs.slice(-8).reverse() as job}<div><span><strong>{humanize(job.type)}</strong>{new Date(job.updated_at).toLocaleString()}</span><StatusChip value={job.status} /></div>{/each}</div>{/if}</div></div></section>
             {/if}
+            </div>
           {:else}
             <div class="intro section-intro"><p class="eyebrow">TOPOLOGY</p><h1>Caches</h1><p>Cache identity, repository bindings, maintenance registration, and coverage—without absolute paths.</p></div>
             {#if snapshot.caches.length === 0}<div class="empty-state large-empty"><Database size={27} /><h2>No managed caches</h2><p>The daemon has no enrolled or primary cache to observe.</p></div>{:else}<div class="topology-list">{#each snapshot.caches as cache}<article class="topology-cache"><div class="topology-heading"><div><span class="entity-icon"><Database size={18} /></span><div><h2>{cache.cache_ref}</h2><p>{cache.storage_mode || 'managed'} · fingerprint {cache.path_fingerprint || 'not available'}</p></div></div><StatusChip value={cache.readiness} /></div><dl class="cache-metadata"><div><dt>Schema</dt><dd>{cache.schema_version || 'Unknown'}</dd></div><div><dt>WAL</dt><dd>{cache.wal_capable ? humanize(cache.journal_mode || 'capable') : 'Unavailable'}</dd></div><div><dt>Records</dt><dd>{cache.record_count.toLocaleString()}</dd></div><div><dt>Chunks</dt><dd>{cache.chunk_count.toLocaleString()}</dd></div></dl>{#if cache.schema_recovery}<section class="schema-recovery-panel" aria-labelledby={`schema-recovery-${cache.cache_ref}`}>{#if cache.schema_recovery.state === 'compatible_restart'}<CheckCircle2 size={20} />{:else}<AlertTriangle size={20} />{/if}<div><p class="section-kicker">{cache.schema_recovery.state === 'compatible_restart' ? 'COMPATIBLE RESTART · DATA AVAILABLE' : cache.schema_recovery.state === 'unsafe_refused' ? 'UNSAFE MIGRATION REFUSED · DATA INTACT' : cache.schema_recovery.state === 'interrupted_upgrade' ? 'UPGRADE INTERRUPTED · DATA INTACT' : 'WRITERS PAUSED · DATA INTACT'}</p><h3 id={`schema-recovery-${cache.cache_ref}`}>{cache.schema_recovery.state === 'compatible_restart' ? 'Cache schema recovery complete' : cache.schema_recovery.state === 'unsafe_refused' ? 'Cache downgrade refused' : cache.schema_recovery.state === 'interrupted_upgrade' ? 'Cache schema recovery needs resume' : 'Cache schema upgrade required'}</h3><p>{cache.schema_recovery.state === 'compatible_restart' ? 'The restarted daemon accepts this schema; cached data is available and cache identity is preserved.' : cache.schema_recovery.state === 'unsafe_refused' ? 'The daemon will not attempt an unsafe downgrade. Writers remain paused and cached data is left untouched.' : 'The daemon stopped scheduling writers for this cache. Recovery is a confirmed CLI handoff; the browser never migrates cache data.'}</p><dl><div><dt>Detected</dt><dd>{cache.schema_version ?? 'Unknown'}</dd></div><div><dt>Target</dt><dd>{cache.schema_recovery.target_schema_version || cache.expected_schema_version || 'Unknown'}</dd></div><div><dt>Compatible target</dt><dd>{cache.schema_recovery.target_compatible ? `${cache.schema_recovery.target_binary_version || 'Unknown'}${cache.schema_recovery.target_binary_commit ? ` · ${cache.schema_recovery.target_binary_commit.slice(0, 12)}` : ''}` : 'Unavailable for this daemon'}</dd></div><div><dt>Supported range</dt><dd>{cache.schema_recovery.target_schema_min ?? 'Unknown'}..{cache.schema_recovery.target_schema_max ?? 'Unknown'}</dd></div><div><dt>Quiescence</dt><dd>{humanize(cache.quiesce_state || (cache.schema_recovery.state === 'compatible_restart' ? 'complete' : 'required'))}</dd></div><div><dt>Backup</dt><dd>{humanize(cache.schema_recovery.backup_state)}</dd></div><div><dt>Migration</dt><dd>{humanize(cache.schema_recovery.migration_state)}</dd></div><div><dt>Restart</dt><dd>{humanize(cache.schema_recovery.restart_state)}</dd></div><div><dt>Data</dt><dd>{humanize(cache.schema_recovery.data_state)}</dd></div><div><dt>Identity</dt><dd>{humanize(cache.schema_recovery.identity_state)}</dd></div></dl>{#if cache.schema_recovery.remediation}<p>{cache.schema_recovery.remediation}</p>{/if}{#if cache.schema_recovery.state === 'migration_required' || cache.schema_recovery.state === 'interrupted_upgrade'}<code>{schemaRecoveryCommand}</code><button class="primary-action" onclick={(event) => void reviewSchemaRecovery(cache, event.currentTarget)}><Clipboard size={16} />{copied === `schema-recovery-${cache.cache_ref}` ? 'Copied recovery handoff' : cache.schema_recovery.state === 'interrupted_upgrade' ? 'Review resume handoff' : 'Review upgrade handoff'}</button>{/if}</div></section>{/if}<div class="repository-list">{#if cache.repositories.length === 0}<div class="empty-inline"><Layers3 size={18} /><div><strong>No repository bindings</strong><span>The cache is open but contains no repositories.</span></div></div>{:else}{#each cache.repositories as repo}<button onclick={() => openRepository(cache, repo)}><span class="repo-main"><strong>{repo.display_name || repo.repo_id}</strong><small>{repo.counts.records.toLocaleString()} records · {repo.counts.chunks.toLocaleString()} chunks · {humanize(repo.binding_state)}</small></span><span class="repo-lanes"><StatusChip value={repo.coverage.head.state} label={`Head ${humanize(repo.coverage.head.state)}`} /><StatusChip value={repo.coverage.tail.state} label={`Tail ${humanize(repo.coverage.tail.state)}`} /><StatusChip value={repo.coverage.rag.state} label={`RAG ${humanize(repo.coverage.rag.state)}`} /></span><ChevronRight size={17} /></button>{/each}{/if}</div></article>{/each}</div>{/if}
