@@ -14,11 +14,13 @@ import (
 // Bodies and identifiers that are not needed by the graph view stay in the
 // source record and are never loaded for graph reads.
 type SourceGraphNode struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
-	Path   string `json:"path"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Path      string `json:"path"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // SourceGraphEdge is one canonical typed relationship. Provider-confirmed
@@ -156,7 +158,7 @@ func sourceGraphNodeFilters(filter SourceGraphNodeFilter) (string, []any) {
 
 func listSourceGraphNodes(ctx context.Context, q sourceGraphQuerier, filter SourceGraphNodeFilter) ([]SourceGraphNode, error) {
 	where, args := sourceGraphNodeFilters(filter)
-	query := `SELECT id, kind, title, status, path FROM sources WHERE ` + where + ` ORDER BY id`
+	query := `SELECT id, kind, title, status, path, created_at, updated_at FROM sources WHERE ` + where + ` ORDER BY id`
 	if filter.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, filter.Limit, filter.Offset)
@@ -169,7 +171,7 @@ func listSourceGraphNodes(ctx context.Context, q sourceGraphQuerier, filter Sour
 	nodes := make([]SourceGraphNode, 0)
 	for rows.Next() {
 		var node SourceGraphNode
-		if err := rows.Scan(&node.ID, &node.Kind, &node.Title, &node.Status, &node.Path); err != nil {
+		if err := rows.Scan(&node.ID, &node.Kind, &node.Title, &node.Status, &node.Path, &node.CreatedAt, &node.UpdatedAt); err != nil {
 			return nil, err
 		}
 		nodes = append(nodes, node)
@@ -359,23 +361,25 @@ func hashSourceGraphFields(digest hash.Hash, fields ...string) {
 // SourceGraphDigest hashes every graph-visible node field, canonical typed
 // edge, and mention-backfill coverage value. A read transaction holds the
 // same SQLite snapshot as the counts and rows that accompany this revision.
+// Creation and update timestamps are graph-visible because the timeline
+// layout uses both; changing either one must invalidate a pagination cursor.
 func sourceGraphDigest(ctx context.Context, q sourceGraphQuerier, repoID string) (string, error) {
 	digest := sha256.New()
 	includeMentions, err := sourceGraphMentionsAvailable(ctx, q)
 	if err != nil {
 		return "", err
 	}
-	nodes, err := q.QueryContext(ctx, `SELECT id, kind, title, status, path FROM sources WHERE repo_id = ? ORDER BY id`, repoID)
+	nodes, err := q.QueryContext(ctx, `SELECT id, kind, title, status, path, created_at, updated_at FROM sources WHERE repo_id = ? ORDER BY id`, repoID)
 	if err != nil {
 		return "", err
 	}
 	for nodes.Next() {
-		var id, kind, title, status, path string
-		if err := nodes.Scan(&id, &kind, &title, &status, &path); err != nil {
+		var id, kind, title, status, path, createdAt, updatedAt string
+		if err := nodes.Scan(&id, &kind, &title, &status, &path, &createdAt, &updatedAt); err != nil {
 			nodes.Close()
 			return "", err
 		}
-		hashSourceGraphFields(digest, "node", id, kind, title, status, path)
+		hashSourceGraphFields(digest, "node", id, kind, title, status, path, createdAt, updatedAt)
 	}
 	if err := nodes.Err(); err != nil {
 		nodes.Close()

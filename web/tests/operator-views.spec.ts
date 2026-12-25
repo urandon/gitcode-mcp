@@ -1573,10 +1573,10 @@ test('Search Lab explains hybrid fallback and applies one bounded repair intent'
 });
 
 const graphNodes = [
-  { id: 'ISSUE-42', kind: 'issue', title: 'Graph root', status: 'open', path: 'issues/42.md' },
-  { id: 'ISSUE-43', kind: 'issue', title: 'Graph child', status: 'open', path: 'issues/43.md' },
-  { id: 'PR-7', kind: 'pull_request', title: 'Graph pull request', status: 'open', path: 'pulls/7.md' },
-  { id: 'ISSUECOMMENT-42-1', kind: 'issue_comment', title: 'Graph reply', status: 'open', path: 'issues/42/comments/1.md' },
+  { id: 'ISSUE-42', kind: 'issue', title: 'Graph root', status: 'open', path: 'issues/42.md', created_at: '2026-10-01T10:00:00Z', updated_at: '2026-12-01T12:00:00Z' },
+  { id: 'ISSUE-43', kind: 'issue', title: 'Graph child', status: 'open', path: 'issues/43.md', created_at: '2026-10-10T10:00:00Z', updated_at: '2026-11-20T12:00:00Z' },
+  { id: 'PR-7', kind: 'pull_request', title: 'Graph pull request', status: 'open', path: 'pulls/7.md', created_at: '2026-11-05T10:00:00Z', updated_at: '2026-11-20T12:00:00Z' },
+  { id: 'ISSUECOMMENT-42-1', kind: 'issue_comment', title: 'Graph reply', status: 'open', path: 'issues/42/comments/1.md', created_at: '2026-11-06T10:00:00Z', updated_at: '2026-11-06T10:00:00Z' },
 ];
 const graphEdges = [
   { source_id: 'ISSUE-43', target_id: 'ISSUE-42', source_kind: 'issue', edge_type: 'mention', origin: 'extracted_text' },
@@ -1623,6 +1623,26 @@ async function mockGraphLayout(page: Page, delayMs = 0) {
         },
       }),
     });
+  });
+}
+
+async function graphCanvasDrawnWidth(page: Page): Promise<number> {
+  return await page.evaluate(() => {
+    const canvas = document.querySelector('canvas.graph-canvas') as HTMLCanvasElement | null;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) return 0;
+    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let minX = canvas.width;
+    let maxX = -1;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        if (data[(y * width + x) * 4 + 3] === 0) continue;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+      }
+    }
+    if (maxX < minX) return 0;
+    return (maxX - minX + 1) * (canvas.getBoundingClientRect().width / canvas.width);
   });
 }
 
@@ -1779,7 +1799,7 @@ test('EDA request survives same-view node selection while pending', async ({ pag
 
 test('comment collapse aggregates comment mentions into weighted edges', async ({ page }) => {
   await mockAdmin(page);
-  const comment = { id: 'ISSUECOMMENT-42-2', kind: 'issue_comment', title: 'Graph second reply', status: 'open', path: 'issues/42/comments/2.md' };
+  const comment = { id: 'ISSUECOMMENT-42-2', kind: 'issue_comment', title: 'Graph second reply', status: 'open', path: 'issues/42/comments/2.md', created_at: '2026-11-07T10:00:00Z', updated_at: '2026-11-07T10:00:00Z' };
   const extras = [
     { source_id: 'ISSUECOMMENT-42-1', target_id: 'ISSUE-43', source_kind: 'issue_comment', edge_type: 'mention', origin: 'extracted_text' },
     { source_id: 'ISSUECOMMENT-42-2', target_id: 'ISSUE-42', source_kind: 'issue_comment', edge_type: 'parent', origin: 'stored_link' },
@@ -1830,6 +1850,8 @@ test('EDA-like layout re-runs on filters and enforces its visible-node cap', asy
     title: `EDA sample ${index}`,
     status: 'open',
     path: `items/${index}.md`,
+    created_at: '2026-11-01T00:00:00Z',
+    updated_at: '2026-11-01T00:00:00Z',
   }));
   const manyCounts = {
     ...graphCounts,
@@ -1931,4 +1953,325 @@ test('graph explorer aborts a pending bounded-page walk after leaving the tab', 
   await expect(page.getByRole('heading', { name: 'Repository activity' })).toBeVisible();
   await page.waitForTimeout(450);
   expect(graphCalls).toHaveLength(2);
+});
+
+test('graph timeline separates lifecycle classes and Hilbert shows the HSLuv creation-time field', async ({ page }) => {
+  const graphCalls: Array<Record<string, unknown>> = [];
+  const timeNodes = [
+    { id: 'ISSUE-100', kind: 'issue', title: 'Open issue', status: 'open', path: 'issues/100.md', created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-20T00:00:00Z' },
+    { id: 'ISSUE-101', kind: 'issue', title: 'Closed issue', status: 'closed', path: 'issues/101.md', created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-03T00:00:00Z' },
+    { id: 'PR-9', kind: 'pull_request', title: 'Merged pull request', status: 'merged', path: 'pulls/9.md', created_at: '2026-10-15T00:00:00Z', updated_at: '2026-11-01T00:00:00Z' },
+    { id: 'PR-8', kind: 'pull_request', title: 'Closed pull request', status: 'closed', path: 'pulls/8.md', created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-02T00:00:00Z' },
+    { id: 'MILESTONE-3', kind: 'milestone', title: 'Open milestone', status: 'open', path: 'milestones/3.md', created_at: '2026-11-15T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' },
+    { id: 'ISSUE-102', kind: 'issue', title: 'Later open issue', status: 'open', path: 'issues/102.md', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z' },
+  ];
+  const timePayload = {
+    ...graphPayload(),
+    nodes: timeNodes,
+    edges: [],
+    counts: {
+      ...graphCounts,
+      nodes: 6,
+      edges: 0,
+      self_mentions: 0,
+      nodes_by_kind: [{ name: 'issue', count: 3 }, { name: 'pull_request', count: 2 }, { name: 'milestone', count: 1 }],
+      edges_by_type: [],
+      edges_by_origin: [],
+    },
+  };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    graphCalls.push(body);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(timePayload, body)) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  const layoutSelect = page.getByLabel('Overview layout');
+  const explorer = page.locator('.graph-explorer');
+
+  await layoutSelect.selectOption('timeline');
+  await expect(explorer).toHaveAttribute('data-layout-mode', 'timeline');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  const summary = page.locator('.graph-time-summary');
+  await expect(summary).toContainText('Non-terminal 3 · terminal 3 · unknown 0');
+  await expect(summary).toContainText('Open 3 · merged 1 · closed 2');
+  await expect(summary).toContainText('Oct 1, 2026 to Dec 1, 2026');
+  await expect(summary).toContainText('issue closed or pull request merged/closed');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Lifecycle timeline');
+  const legend = page.locator('.graph-legend');
+  await expect(legend).toContainText('issue · circle');
+  await expect(legend).toContainText('pull request · diamond');
+  await expect(legend).toContainText('milestone · square');
+  await expect(legend).toContainText('open 3');
+  await expect(legend).toContainText('merged 1');
+  await expect(legend).toContainText('closed 2');
+  const swatches = await legend.locator('.graph-legend-status').evaluateAll((elements) =>
+    elements.map((element) => getComputedStyle(element).backgroundColor));
+  expect(new Set(swatches).size).toBe(3);
+  await expect(explorer.locator('[style]')).toHaveCount(0);
+
+  await layoutSelect.selectOption('hilbert');
+  await expect(explorer).toHaveAttribute('data-layout-mode', 'hilbert');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'hilbert');
+  await expect(explorer).toHaveAttribute('data-time-field', 'hsluv');
+  await expect(explorer).toHaveAttribute('data-hilbert-side', '4');
+  const timeLegend = page.locator('.graph-time-legend');
+  await expect(timeLegend).toContainText('HSLuv lightness');
+  await expect(timeLegend).toContainText('earlier');
+  await expect(timeLegend).toContainText('later');
+  await expect(timeLegend).toContainText('background alpha 0.16');
+  await expect(timeLegend).toContainText('edges 0.28+');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Hilbert curve: 6 nodes in created_at order (id tie-break)');
+  await expect(page.locator('.graph-layout-notice')).toContainText('4×4 cells');
+  const optionLabels = await layoutSelect.locator('option').allTextContents();
+  expect(optionLabels.join(' | ')).not.toMatch(/morton/i);
+  await page.setViewportSize({ width: 1500, height: 950 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(graphCalls).toHaveLength(1);
+});
+
+test('graph time layouts fall back truthfully when an old payload has no creation timestamps', async ({ page }) => {
+  const legacyNodes = graphNodes.map((node) => {
+    const copy = { ...node } as Record<string, unknown>;
+    delete copy.created_at;
+    delete copy.updated_at;
+    return copy;
+  });
+  const legacyPayload = { ...graphPayload(), nodes: legacyNodes as unknown as ReturnType<typeof graphPayload>['nodes'] };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(legacyPayload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  const layoutSelect = page.getByLabel('Overview layout');
+  const explorer = page.locator('.graph-explorer');
+
+  await layoutSelect.selectOption('timeline');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Lifecycle timeline needs a valid created_at for every visible entity; 3 missing or invalid. Showing Force instead.');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'none');
+
+  await layoutSelect.selectOption('hilbert');
+  await expect(page.locator('.graph-layout-notice')).toContainText('Hilbert curve needs a valid created_at for every visible entity; 3 missing or invalid. Showing Force instead.');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'none');
+});
+
+test('timeline reserves a node body inside a skewed dense one-day lifecycle lane', async ({ page }) => {
+  const manyIssueNodes = Array.from({ length: 1000 }, (_, index) => {
+    const created = new Date(Date.UTC(2026, 9, 1, 12, index % 60)).toISOString();
+    return {
+      id: `ISSUE-${index + 1}`,
+      kind: 'issue',
+      title: `Timeline lane sample ${index}`,
+      status: index === 0 ? 'open' : 'closed',
+      path: `issues/${index + 1}.md`,
+      created_at: created,
+      updated_at: created,
+    };
+  });
+  const skewedPayload = {
+    ...graphPayload(),
+    nodes: manyIssueNodes,
+    edges: [],
+    counts: {
+      ...graphCounts,
+      nodes: 1000,
+      edges: 0,
+      self_mentions: 0,
+      nodes_by_kind: [{ name: 'issue', count: 1000 }],
+      edges_by_type: [],
+      edges_by_origin: [],
+    },
+  };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(skewedPayload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await page.getByLabel('Overview layout').selectOption('timeline');
+  const explorer = page.locator('.graph-explorer');
+  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 1 · terminal 999 · unknown 0');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+});
+
+test('timeline keeps sparse long-range nodes at a perceptible minimum radius', async ({ page }) => {
+  const start = Date.UTC(2024, 0, 1, 12);
+  const longRangeNodes = Array.from({ length: 100 }, (_, index) => {
+    const created = new Date(start + index * 8 * 86_400_000).toISOString();
+    return {
+      id: `ISSUE-${index + 1}`,
+      kind: 'issue',
+      title: `Long-range timeline sample ${index}`,
+      status: 'open',
+      path: `issues/${index + 1}.md`,
+      created_at: created,
+      updated_at: created,
+    };
+  });
+  const longRangePayload = {
+    ...graphPayload(),
+    nodes: longRangeNodes,
+    edges: [],
+    counts: {
+      ...graphCounts,
+      nodes: 100,
+      edges: 0,
+      self_mentions: 0,
+      nodes_by_kind: [{ name: 'issue', count: 100 }],
+      edges_by_type: [],
+      edges_by_origin: [],
+    },
+  };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(longRangePayload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await page.getByLabel('Overview layout').selectOption('timeline');
+  const explorer = page.locator('.graph-explorer');
+  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 100 · terminal 0 · unknown 0');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+  expect(Number(await explorer.getAttribute('data-timeline-min-node-radius'))).toBeGreaterThanOrEqual(1.4);
+});
+
+test('edge layers explain hidden comment-sourced parent edges and can reveal them', async ({ page }) => {
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  const explorer = page.locator('.graph-explorer');
+  const parentLayer = page.locator('.graph-layer-list label').filter({ hasText: 'parent' });
+  const hiddenLayers = page.locator('.graph-hidden-layers');
+
+  await expect(explorer.locator('.graph-layer-count-explainer')).toHaveText('visible / total');
+  await expect(parentLayer).toContainText('0 / 1');
+  await expect(hiddenLayers).toContainText('No visible edges: parent');
+  await expect(hiddenLayers).toContainText('Parent edges in this graph come from comment nodes');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+
+  await hiddenLayers.getByRole('button', { name: 'Show comment sources (All + no collapse)' }).click();
+  await expect(page.locator('.graph-scope button').filter({ hasText: 'All' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('checkbox', { name: 'Collapse comments into weighted edges' })).not.toBeChecked();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('4 nodes · 2 edges visible');
+  await expect(parentLayer).toContainText('1 / 1');
+  await expect(hiddenLayers).toHaveCount(0);
+});
+
+test('global sidebar collapse persists across reload and navigation', async ({ page }) => {
+  await mockAdmin(page);
+  await page.goto('/?view=Overview');
+  const shell = page.locator('.shell');
+  await expect(shell).not.toHaveClass(/nav-collapsed/);
+  const expandedWidth = await page.locator('#admin-sidebar').evaluate((element) => element.getBoundingClientRect().width);
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await expect(shell).toHaveClass(/nav-collapsed/);
+  await expect(page.getByRole('button', { name: 'Expand navigation' })).toHaveAttribute('aria-expanded', 'false');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('gitcode-mcp-admin-nav-collapsed'))).toBe('1');
+  const collapsedWidth = await page.locator('#admin-sidebar').evaluate((element) => element.getBoundingClientRect().width);
+  expect(collapsedWidth).toBeLessThan(64);
+  expect(expandedWidth).toBeGreaterThan(collapsedWidth);
+
+  await page.reload();
+  await expect(shell).toHaveClass(/nav-collapsed/);
+  await expect(page.getByRole('button', { name: 'Expand navigation' })).toHaveAttribute('aria-expanded', 'false');
+  await page.locator('#admin-sidebar nav').getByRole('button', { name: 'Jobs' }).click();
+  await expect(page).toHaveURL(/view=Jobs/);
+  await expect(shell).toHaveClass(/nav-collapsed/);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await expect(shell).not.toHaveClass(/nav-collapsed/);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('gitcode-mcp-admin-nav-collapsed'))).toBe('0');
+});
+
+test('Focus graph is separate from sidebar collapse and keeps graph state', async ({ page }) => {
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  const shell = page.locator('.shell');
+  const explorer = page.locator('.graph-explorer');
+  const stage = page.locator('.graph-stage');
+  await page.getByLabel('Overview layout').selectOption('timeline');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(0);
+  const normalDrawnWidth = await graphCanvasDrawnWidth(page);
+  const normalWidth = (await stage.boundingBox())!.width;
+
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await expect(shell).toHaveClass(/nav-collapsed/);
+  await expect(page.locator('.graph-detail')).toBeVisible();
+  const collapsedWidth = (await stage.boundingBox())!.width;
+  const collapsedHeight = (await stage.boundingBox())!.height;
+  expect(collapsedWidth).toBeGreaterThan(normalWidth + 100);
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(normalDrawnWidth * 1.25);
+  const collapsedDrawnWidth = await graphCanvasDrawnWidth(page);
+  const collapsedZoom = await page.locator('.graph-zoom-readout').textContent();
+
+  await page.getByRole('button', { name: 'Focus graph' }).click();
+  await expect(shell).toHaveClass(/graph-focus/);
+  await expect(shell).toHaveClass(/nav-collapsed/);
+  await expect(page.getByRole('button', { name: 'Exit focus' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.entity-header')).not.toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Repository details' })).not.toBeVisible();
+  await expect(page.locator('.graph-detail')).not.toBeVisible();
+  await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  const focusedWidth = (await stage.boundingBox())!.width;
+  const focusedHeight = (await stage.boundingBox())!.height;
+  expect(focusedWidth).toBeGreaterThan(collapsedWidth + 100);
+  expect(focusedHeight).toBeGreaterThanOrEqual(collapsedHeight);
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(collapsedDrawnWidth * 1.25);
+
+  await page.getByRole('button', { name: 'Exit focus' }).click();
+  await expect(shell).not.toHaveClass(/graph-focus/);
+  await expect(shell).toHaveClass(/nav-collapsed/);
+  await expect(page.locator('.graph-detail')).toBeVisible();
+  await expect(page.locator('.entity-header')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('gitcode-mcp-admin-nav-collapsed'))).toBe('1');
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await expect(shell).not.toHaveClass(/nav-collapsed/);
+
+  await page.keyboard.press('f');
+  await expect(shell).toHaveClass(/graph-focus/);
+  await page.keyboard.press('f');
+  await expect(shell).not.toHaveClass(/graph-focus/);
+
+  const zoomReadout = page.locator('.graph-zoom-readout');
+  const initialZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(initialZoom);
+  const manualZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Focus graph' }).click();
+  await expect(shell).toHaveClass(/graph-focus/);
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+  await page.getByRole('button', { name: 'Exit focus' }).click();
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+
+  await page.getByRole('button', { name: 'Fit graph to view' }).click();
+  await expect.poll(() => zoomReadout.textContent()).toBe(collapsedZoom);
+  await page.waitForTimeout(100);
+  const refittedDrawnWidth = await graphCanvasDrawnWidth(page);
+  expect(refittedDrawnWidth).toBeGreaterThan(collapsedDrawnWidth * 0.9);
 });

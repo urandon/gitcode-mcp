@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gitcode-mcp/internal/cache"
 )
@@ -15,6 +16,12 @@ func seedSourceGraphFixture(t *testing.T, store *cache.SQLiteStore) {
 	ctx := context.Background()
 	add := func(graph cache.SourceGraph) {
 		t.Helper()
+		if graph.Source.CreatedAt.IsZero() {
+			graph.Source.CreatedAt = time.Date(2026, 11, 2, 3, 4, 5, 0, time.UTC)
+		}
+		if graph.Source.UpdatedAt.IsZero() {
+			graph.Source.UpdatedAt = time.Date(2026, 12, 4, 5, 6, 7, 0, time.UTC)
+		}
 		if err := store.UpsertSourceGraph(ctx, graph); err != nil {
 			t.Fatal(err)
 		}
@@ -58,6 +65,11 @@ func TestSourceGraphSnapshotParityAndBoundedPages(t *testing.T) {
 	if snapshot.Counts.Nodes != 4 || snapshot.Counts.Edges != 6 || snapshot.Counts.SelfMentions != 1 || len(snapshot.Nodes) != 4 || len(snapshot.Edges) != 6 {
 		t.Fatalf("unexpected graph counts: %+v, nodes=%d edges=%d", snapshot.Counts, len(snapshot.Nodes), len(snapshot.Edges))
 	}
+	for _, node := range snapshot.Nodes {
+		if node.CreatedAt != "2026-11-02T03:04:05Z" || node.UpdatedAt != "2026-12-04T05:06:07Z" {
+			t.Fatalf("snapshot node must carry creation and update timestamps: %+v", node)
+		}
+	}
 	if len(snapshot.Counts.EdgesByType) != 4 || snapshot.Counts.EdgesByType[0].Name != "mention" || snapshot.Counts.EdgesByType[0].Count != 3 {
 		t.Fatalf("typed edge counts must preserve mention separately: %+v", snapshot.Counts.EdgesByType)
 	}
@@ -100,6 +112,9 @@ func TestSourceGraphSnapshotParityAndBoundedPages(t *testing.T) {
 	nodes, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "nodes", Kind: "issue", Query: "root"})
 	if err != nil || nodes.State != "ready" || len(nodes.Nodes) != 1 || nodes.Nodes[0].ID != "ISSUE-42" || nodes.Matched != 1 {
 		t.Fatalf("node search/filter mismatch: %+v %v", nodes, err)
+	}
+	if nodes.Nodes[0].CreatedAt == "" || nodes.Nodes[0].UpdatedAt == "" {
+		t.Fatalf("node page must carry timeline timestamps: %+v", nodes.Nodes[0])
 	}
 	page, err := svc.ReadSourceGraph(ctx, SourceGraphRequest{RepoID: detailRepo, Mode: "edges", EdgeType: "parent", Origin: cache.RelationshipStoredLink, SourceKind: "issue_comment"})
 	if err != nil || page.State != "ready" || len(page.Edges) != 1 || page.Matched != 1 || page.Edges[0].TargetID != "ISSUE-42" {

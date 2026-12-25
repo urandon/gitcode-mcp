@@ -100,10 +100,29 @@ nav button.active { background: var(--surface); color: var(--accent-dark); font-
 .theme-control p { margin: 8px 6px 0; color: var(--subtle); font-size: 10px; }
 main { min-width: 0; }
 .topbar { height: 0; position: relative; }
+.nav-toggle { position: absolute; z-index: 2; top: 22px; left: 34px; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 7px; display: grid; place-items: center; background: var(--surface); color: var(--muted); cursor: pointer; box-shadow: var(--shadow); }
+.nav-toggle:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 .crumb { display: none; }
 .crumb strong { color: var(--text); font-weight: 650; }
 .version { position: absolute; top: 24px; right: 48px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--surface); font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .content { width: min(1040px, calc(100% - 145px)); margin: 0 0 0 120px; padding: 104px 0 64px; }
+.shell.nav-collapsed { display: grid; grid-template-columns: 56px minmax(0, 1fr); }
+.shell.nav-collapsed .sidebar { width: auto; min-height: 100vh; padding: 24px 7px 18px; border-right: 1px solid var(--line); border-bottom: 0; position: sticky; top: 0; max-height: 100vh; overflow-y: auto; flex-direction: column; align-items: center; gap: 0; }
+.shell.nav-collapsed .brand { width: 34px; height: 34px; margin: 0 auto 36px; justify-content: center; gap: 0; overflow: hidden; font-size: 0; }
+.shell.nav-collapsed .brand-mark { flex: none; }
+.shell.nav-collapsed .sidebar nav { width: 100%; display: grid; gap: 7px; }
+.shell.nav-collapsed .sidebar nav button { width: 100%; height: 46px; padding: 0; gap: 0; justify-content: center; font-size: 0; }
+.shell.nav-collapsed .sidebar nav button svg { flex: none; width: 21px; height: 21px; }
+.shell.nav-collapsed .theme-control { display: none; }
+.shell.nav-collapsed .content { width: calc(100% - 96px); max-width: none; margin-left: 48px; }
+.shell.nav-collapsed .nav-toggle { left: 22px; }
+
+.shell.graph-focus { display: grid; grid-template-columns: minmax(0, 1fr); }
+.shell.graph-focus .sidebar { display: none; }
+.shell.graph-focus .topbar { display: none; }
+.shell.graph-focus .content { width: calc(100% - 48px); max-width: none; margin: 0 24px; padding-top: 16px; }
+.shell.graph-focus .repository-view > :not(.graph-explorer) { display: none; }
+.shell.graph-focus .content > .text-action { display: none; }
 .intro { max-width: 884px; margin-bottom: 44px; }
 .eyebrow { display: none; }
 h1 { margin: 0 0 19px; font-size: clamp(40px, 4vw, 54px); line-height: 1.08; letter-spacing: -.045em; font-weight: 650; }

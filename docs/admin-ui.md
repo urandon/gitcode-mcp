@@ -280,7 +280,9 @@ loads source bodies, or mutates cache state. Its response carries a snapshot
 revision, explicit limits, counts by node kind / edge type / origin, mention
 backfill coverage, and self-mention count. The revision is a content-derived
 digest of graph-visible node metadata, canonical typed edges, and mention
-coverage; counts, rows, digest, and continuation checks share one read
+coverage. Node rows include the cached RFC 3339 `created_at` and `updated_at`
+timestamps; both are part of the revision digest, so a timestamp-only update
+invalidates a continuation cursor. Counts, rows, digest, and continuation checks share one read
 transaction. A cursor is tied to that revision and to its mode/filter
 fingerprint; when either changes, continuation is rejected and the view must
 restart from a fresh snapshot. Compatible caches that predate the mention
@@ -295,6 +297,39 @@ revision/digest verification and counting currently traverse the graph once per
 page to guarantee that no two cache revisions are mixed. A persisted graph
 revision summary is a possible follow-up if that local-daemon cost becomes a
 measured problem; correctness is not relaxed to optimize it.
+
+The graph view keeps its existing Force, Clustered force, Components + BFS,
+and EDA-like overviews. **Lifecycle timeline** places nodes by `created_at`
+in non-terminal and terminal lanes (with an explicit unknown-status lane when
+present), draws faint lifetime bars toward `updated_at`, and distinguishes
+exact status by lightness while kind uses hue and shape. **Hilbert curve** is
+the only space-filling layout: it sorts by `(created_at, id)`, places nodes
+through a Hilbert traversal, and draws a regional creation-time background
+field interpolated in HSLuv. The field is stronger than the earlier 0.09
+prototype and remains below the lightest edge alpha. If any visible node lacks
+a valid creation timestamp, either time layout reports the count and falls
+back to Force instead of inventing a position or time.
+
+Edge-layer counts distinguish edges visible in the current view from the total
+typed edges in the cached graph. An enabled layer with zero visible edges says
+so rather than implying those edges are drawn; the graph draws an edge only
+when both endpoint nodes survive scope, kind and comment-collapse filtering.
+Where parent edges are comment-sourced, the UI explains that comment collapse
+and Core scope hide their source nodes and offers an explicit action to switch
+to All scope, turn off comment collapse, and enable the parent layer. This is
+an explicit expansion, not a default change or a fabricated parent self-loop.
+
+The Admin shell's labelled sidebar toggle folds navigation to an icon rail on
+every view and remembers that browser-local choice across reloads. **Focus
+graph** is a separate, non-persisted view action: it hides Admin navigation,
+the repository header/tabs, and the graph entity inspector, widens the graph
+row, and provides its own exit. It does not change the saved sidebar
+preference. Focus keeps the active filter state, layout selector, encoding and
+time-field legends, and selection; exiting restores the full filter controls
+and entity inspector. A resize with an untouched view refits and, for time
+layouts, reflows the graph to the new canvas. Once the operator has zoomed or
+panned, Focus, sidebar collapse, and ordinary window resize retain that view
+instead of silently resetting it; the explicit Fit control still refits.
 
 ## Themes
 

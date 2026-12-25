@@ -79,7 +79,7 @@ Mutation dialogs repeat the target, cache reference, exact plan, and data bounda
 
 ## Layout and responsiveness
 
-The desktop shell uses a persistent sidebar and a bounded main column. Section spacing can be generous; content inside cards may be compact but must follow the shared type scale. At narrower widths, grids collapse before text is reduced. Tables may scroll horizontally. At the mobile breakpoint the sidebar becomes icon-only, forms become one column, and status labels remain present in content.
+The desktop shell uses a persistent sidebar and a bounded main column. A labelled icon button collapses the sidebar to a 56 px icon rail on every view and stores that choice only in browser-local storage; it must not be confused with the graph view's **Focus graph** action, which hides navigation and the entity inspector without changing the saved sidebar preference. Section spacing can be generous; content inside cards may be compact but must follow the shared type scale. At narrower widths, grids collapse before text is reduced. Tables may scroll horizontally. At the mobile breakpoint the sidebar becomes icon-only, forms become one column, and status labels remain present in content.
 
 The minimum supported viewport is 320 CSS pixels. No page may create document-level horizontal overflow at 390 CSS pixels.
 
