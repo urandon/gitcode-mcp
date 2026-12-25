@@ -130,6 +130,30 @@ export function hilbertSideForCount(count: number): number {
   return side;
 }
 
+export function timelineLaneHeaderHeight(laneHeight: number): number {
+  return Math.max(0, Math.min(30, laneHeight * 0.45));
+}
+
+/**
+ * Reserve enough height for each lane's label and at least one node before
+ * distributing the remaining height by sqrt(count). Skewed groups must never
+ * get a lane shorter than the fixed header offset that used to place nodes.
+ */
+export function allocateTimelineLaneHeights(
+  counts: readonly number[],
+  usableHeight: number,
+  gap: number,
+  minimumHeight = 72,
+): number[] {
+  if (counts.length === 0) return [];
+  const available = Math.max(counts.length, usableHeight - gap * (counts.length - 1));
+  const floor = Math.min(minimumHeight, available / counts.length);
+  const remainder = Math.max(0, available - floor * counts.length);
+  const weights = counts.map((count) => Math.max(1, Math.sqrt(Math.max(0, count))));
+  const totalWeight = weights.reduce((total, weight) => total + weight, 0);
+  return counts.map((_, index) => floor + remainder * weights[index] / totalWeight);
+}
+
 /**
  * Four HSLuv anchors interpolated in HSLuv coordinates. Lightness rises
  * linearly from 38 to 80 so the creation-time field has monotonic perceptual

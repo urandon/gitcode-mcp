@@ -310,6 +310,15 @@ prototype and remains below the lightest edge alpha. If any visible node lacks
 a valid creation timestamp, either time layout reports the count and falls
 back to Force instead of inventing a position or time.
 
+Edge-layer counts distinguish edges visible in the current view from the total
+typed edges in the cached graph. An enabled layer with zero visible edges says
+so rather than implying those edges are drawn; the graph draws an edge only
+when both endpoint nodes survive scope, kind and comment-collapse filtering.
+Where parent edges are comment-sourced, the UI explains that comment collapse
+and Core scope hide their source nodes and offers an explicit action to switch
+to All scope, turn off comment collapse, and enable the parent layer. This is
+an explicit expansion, not a default change or a fabricated parent self-loop.
+
 The Admin shell's labelled sidebar toggle folds navigation to an icon rail on
 every view and remembers that browser-local choice across reloads. **Focus
 graph** is a separate, non-persisted view action: it hides Admin navigation,

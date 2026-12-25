@@ -8,6 +8,7 @@
   import { convexHull, detectCommunities } from './graphCommunities';
   import {
     TIME_FIELD_ALPHA,
+    allocateTimelineLaneHeights,
     createdAtMs,
     formatTimelineDate,
     formatTimelineTick,
@@ -19,6 +20,7 @@
     orderByCreation,
     timeFieldCss,
     timeFieldRgb,
+    timelineLaneHeaderHeight,
     updatedAtMs,
     type LifecycleClass,
     type TimedGraphNode,
@@ -219,6 +221,7 @@
   let height = 0;
   let lastResizeWidth = 0;
   let lastResizeHeight = 0;
+  let resizeLayoutTimer: number | undefined;
   let dpr = 1;
   let gestureStartScale = 1;
   let gestureStartZoom = 1;
@@ -282,6 +285,20 @@
     layers[edge.edge_type] !== false &&
     visibleNodeIds.has(edge.source_id) &&
     visibleNodeIds.has(edge.target_id)));
+  let visibleLayerCounts = $derived.by(() => {
+    const result: Record<string, number> = {};
+    for (const edge of visibleEdges) result[edge.edge_type] = (result[edge.edge_type] ?? 0) + 1;
+    return result;
+  });
+  let hiddenEnabledLayers = $derived.by(() => layerNames.filter((name) =>
+    layers[name] !== false && layerCount(name) > 0 && (visibleLayerCounts[name] ?? 0) === 0));
+  let parentEdgesAreCommentSourced = $derived.by(() => {
+    if (!payload) return false;
+    const parents = rawEdges.filter((edge) => edge.edge_type === 'parent');
+    if (parents.length === 0) return false;
+    const kinds = new Map(rawNodes.map((node) => [node.id, node.kind]));
+    return parents.every((edge) => COMMENT_KINDS.has(kinds.get(edge.source_id) ?? ''));
+  });
   let lifecycleCounts = $derived.by(() => {
     const result: Record<LifecycleClass, number> = { 'non-terminal': 0, terminal: 0, unknown: 0 };
     for (const node of visibleNodes) result[lifecycleClass(node)] += 1;
@@ -304,6 +321,16 @@
       ? `${formatTimelineDate(visibleTimeRange.min)} to ${formatTimelineDate(visibleTimeRange.max)}`
       : 'creation range unavailable';
     return `Lifecycle timeline · ${num(visibleNodes.length)} nodes · ${range}. Non-terminal ${num(lifecycleCounts['non-terminal'])} · terminal ${num(lifecycleCounts.terminal)} · unknown ${num(lifecycleCounts.unknown)}. Open ${num(statusCounts.open ?? 0)} · merged ${num(statusCounts.merged ?? 0)} · closed ${num(statusCounts.closed ?? 0)}. Terminal means issue closed or pull request merged/closed; PR closed and merged remain distinct by lightness.`;
+  });
+  let timelineNodesContained = $derived.by(() => {
+    if (timeLayout?.kind !== 'timeline') return true;
+    for (const node of visibleNodes) {
+      const lane = timeLayout.lanes.find((candidate) => candidate.key === lifecycleClass(node));
+      if (!lane) return false;
+      const extent = node.radius * 1.14;
+      if (node.y - extent < lane.top - 0.01 || node.y + extent > lane.bottom + 0.01) return false;
+    }
+    return true;
   });
   let rankedVisible = $derived.by(() => [...visibleNodes].sort((a, b) =>
     b.degree - a.degree || a.id.localeCompare(b.id)));
@@ -669,14 +696,16 @@
         members: visibleNodes.filter((node) => lifecycleClass(node) === definition.key),
       }))
       .filter((lane) => lane.key !== 'unknown' || lane.members.length > 0);
-    const weights = lanes.map((lane) => Math.max(1, Math.sqrt(lane.members.length)));
-    const totalWeight = weights.reduce((total, weight) => total + weight, 0);
     const gap = 14;
-    const available = Math.max(80, bottom - top - gap * (lanes.length - 1));
+    const laneHeights = allocateTimelineLaneHeights(
+      lanes.map((lane) => lane.members.length),
+      bottom - top,
+      gap,
+    );
     const visualLanes: TimelineLaneVisual[] = [];
     let cursorY = top;
     for (let index = 0; index < lanes.length; index += 1) {
-      const height = available * weights[index] / totalWeight;
+      const height = laneHeights[index];
       visualLanes.push({
         key: lanes[index].key,
         label: lanes[index].label,
@@ -723,7 +752,8 @@
         if (group) group.push(node);
         else byDay.set(key, [node]);
       }
-      const usableHeight = Math.max(1, lane.bottom - lane.top - 30);
+      const headerHeight = timelineLaneHeaderHeight(lane.bottom - lane.top);
+      const usableHeight = Math.max(1, lane.bottom - lane.top - headerHeight);
       for (const [dayKey, group] of [...byDay.entries()].sort(([left], [right]) => left.localeCompare(right))) {
         group.sort((leftNode, rightNode) =>
           (createdAtMs(leftNode) ?? 0) - (createdAtMs(rightNode) ?? 0) || leftNode.id.localeCompare(rightNode.id));
@@ -737,7 +767,7 @@
         for (let index = 0; index < group.length; index += 1) {
           const node = group[index];
           node.x = xStart + ((index % columns) + 0.5) * dayWidth / columns;
-          node.y = lane.top + 30 + (Math.floor(index / columns) + 0.5) * slotHeight;
+          node.y = lane.top + headerHeight + (Math.floor(index / columns) + 0.5) * slotHeight;
           node.vx = 0;
           node.vy = 0;
           node.radius = Math.min(node.baseRadius, radius);
@@ -747,7 +777,7 @@
     layout.ticks = timelineTicks(layout);
     timeLayout = layout;
     fitBounds = { minX: 0, minY: 0, maxX: canvasWidth, maxY: canvasHeight };
-    layoutNotice = 'Lifecycle timeline: x = created_at; faint bars extend to updated_at. Terminal is defined per kind.';
+    layoutNotice = 'Lifecycle timeline: x follows creation-day buckets from created_at; faint bars extend to updated_at. Terminal is defined per kind.';
   }
 
   function layoutHilbert(): void {
@@ -1180,6 +1210,26 @@
     });
   }
 
+  function showCommentSources(): void {
+    if (phase !== 'ready') return;
+    scope = 'all';
+    kindFilter = '';
+    collapseComments = false;
+    layers = { ...layers, parent: true };
+    invalidateEdaRequest();
+    hoveredId = null;
+    keyCandidate = -1;
+    neighborLimit = 40;
+    rebuildGraphView();
+    forceSnapshot = new Map();
+    liveMessage = 'Showing comment sources: All scope, comment collapse off, and the parent layer enabled.';
+    void tick().then(() => {
+      layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    });
+  }
+
   function chooseSearchResult(id: string): void {
     selectNode(id, true);
     searchText = '';
@@ -1293,9 +1343,18 @@
     lastResizeWidth = width;
     lastResizeHeight = height;
     scheduleDraw();
-    if (resized && phase === 'ready' && timeLayout) {
-      requestAnimationFrame(() => fitView());
-    }
+    if (resized && phase === 'ready') scheduleResizeReflow();
+  }
+
+  function scheduleResizeReflow(): void {
+    if (resizeLayoutTimer !== undefined) window.clearTimeout(resizeLayoutTimer);
+    resizeLayoutTimer = window.setTimeout(() => {
+      resizeLayoutTimer = undefined;
+      if (destroyed || phase !== 'ready') return;
+      if (timeLayout) layoutCurrentView();
+      scheduleDraw();
+      fitView();
+    }, 80);
   }
 
   function scheduleDraw(): void {
@@ -1397,8 +1456,8 @@
         context.fillRect(
           layout.left + column * layout.blockSize,
           layout.top + row * layout.blockSize,
-          layout.blockSize + 0.35,
-          layout.blockSize + 0.35,
+          layout.blockSize,
+          layout.blockSize,
         );
       }
     }
@@ -1677,6 +1736,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    if (resizeLayoutTimer !== undefined) window.clearTimeout(resizeLayoutTimer);
     loadSequence += 1;
     invalidateEdaRequest();
     activeRequest?.abort();
@@ -1687,7 +1747,8 @@
   data-layout-mode={layoutMode} data-force-layout-runs={forceLayoutRuns}
   data-time-layout={timeLayout?.kind ?? 'none'}
   data-time-field={timeLayout?.kind === 'hilbert' ? 'hsluv' : 'none'}
-  data-hilbert-side={timeLayout?.kind === 'hilbert' ? timeLayout.side : undefined}>
+  data-hilbert-side={timeLayout?.kind === 'hilbert' ? timeLayout.side : undefined}
+  data-timeline-nodes-contained={timeLayout?.kind === 'timeline' ? timelineNodesContained : undefined}>
   <div class="section-heading">
     <div>
       <p class="section-kicker">BOUNDED CACHE GRAPH</p>
@@ -1705,7 +1766,7 @@
 
   <div class="graph-focus-bar">
     {#if focusMode}<p class="helper">Focus graph hides Admin navigation and the entity inspector. Filters, selection, and zoom stay in place.</p>{/if}
-    <button type="button" class="graph-focus-toggle" aria-pressed={focusMode} aria-controls="graph-title"
+    <button type="button" class="graph-focus-toggle" aria-pressed={focusMode} aria-controls="graph-canvas-region"
       title={focusMode ? 'Exit focus graph (F)' : 'Focus graph (F)'} onclick={() => onFocusChange(!focusMode)}>
       {#if focusMode}<Minimize2 size={14} aria-hidden="true" /> Exit focus{:else}<Maximize2 size={14} aria-hidden="true" /> Focus graph{/if}
     </button>
@@ -1774,15 +1835,25 @@
       </fieldset>
 
       <fieldset class="graph-filters">
-        <legend>Edge layers</legend>
+        <legend>Edge layers <span class="graph-layer-count-explainer">visible / total</span></legend>
         <div class="graph-layer-list">
           {#each layerNames as layer}
             <label>
               <input type="checkbox" bind:checked={layers[layer]} onchange={resetKeyCandidate} />
-              <span>{layer}</span><small>{num(layerCount(layer))}</small>
+              <span>{layer}</span><small title="Visible edges in this view / total typed edges in the cache">{num(visibleLayerCounts[layer] ?? 0)} / {num(layerCount(layer))}</small>
             </label>
           {/each}
         </div>
+        {#if hiddenEnabledLayers.length > 0}
+          <div class="graph-hidden-layers" role="status">
+            <strong>No visible edges: {hiddenEnabledLayers.join(', ')}</strong>
+            <span>Only edges whose source and target nodes pass the scope, kind, and comment-collapse filters are drawn.</span>
+            {#if hiddenEnabledLayers.includes('parent') && parentEdgesAreCommentSourced}
+              <span>Parent edges in this graph come from comment nodes. Show comments to draw them.</span>
+              <button type="button" class="text-action" onclick={showCommentSources}>Show comment sources (All + no collapse)</button>
+            {/if}
+          </div>
+        {/if}
         <label class="graph-kind-filter" for="graph-kind">Node kind
           <select id="graph-kind" bind:value={kindFilter} onchange={resetKeyCandidate}>
             <option value="">All kinds</option>
@@ -1851,7 +1922,7 @@
 
     <div class="graph-layout">
       <div class="graph-stage-column">
-        <div class="graph-stage" bind:this={stage}>
+        <div class="graph-stage" id="graph-canvas-region" bind:this={stage}>
           <!-- The canvas is a custom keyboard widget with explicit arrow/Enter handling and a text-described procedure. -->
           <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
           <canvas bind:this={canvas} class="graph-canvas" tabindex="0" role="application" data-labels-shown={labelsShown}
@@ -1991,6 +2062,10 @@
   .graph-layer-list { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 6px; }
   .graph-layer-list label { display: inline-flex; align-items: center; gap: 5px; padding: 4px 0; cursor: pointer; font-size: 11px; }
   .graph-layer-list small { color: var(--muted); font: 10px ui-monospace, monospace; }
+  .graph-layer-count-explainer { color: var(--muted); font-size: 10px; font-weight: 400; }
+  .graph-hidden-layers { display: grid; gap: 4px; margin-top: 8px; padding: 8px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line)); border-radius: 5px; background: color-mix(in srgb, var(--warning-soft) 62%, transparent); color: var(--muted); font-size: 10px; line-height: 1.45; }
+  .graph-hidden-layers strong { color: var(--warning-text); font-size: 11px; }
+  .graph-hidden-layers .text-action { justify-self: start; font-size: 10px; }
   .graph-kind-filter { display: grid; gap: 5px; margin-top: 8px; }
   .graph-kind-filter select { min-height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--text); font: inherit; }
   .graph-view-controls { display: grid; align-content: start; gap: 6px; }

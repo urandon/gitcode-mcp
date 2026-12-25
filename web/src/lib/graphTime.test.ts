@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   TIME_FIELD_ALPHA,
+  allocateTimelineLaneHeights,
   createdAtMs,
   graphNodeFill,
   hilbertIndexToXY,
@@ -12,6 +13,7 @@ import {
   timeFieldHsluv,
   timeFieldRgb,
   timeFieldCss,
+  timelineLaneHeaderHeight,
 } from './graphTime';
 
 const linear = (channel: number) => {
@@ -81,5 +83,26 @@ describe('Hilbert traversal and creation-time field', () => {
     expect(TIME_FIELD_ALPHA).toBeLessThan(0.28);
     expect(timeFieldCss(0.5)).toContain(String(TIME_FIELD_ALPHA));
     expect(timeFieldRgb(0.5).every((channel) => channel >= 0 && channel <= 255)).toBe(true);
+  });
+});
+
+describe('timeline lane geometry', () => {
+  it('reserves label space before a skewed single-node lane can receive nodes', () => {
+    const available = 544;
+    const gap = 14;
+    const counts = [1, 500];
+    const heights = allocateTimelineLaneHeights(counts, available, gap);
+    expect(heights.reduce((total, height) => total + height, 0) + gap).toBeCloseTo(available);
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(72);
+    expect(heights[0]).toBeLessThan(heights[1]);
+    expect(timelineLaneHeaderHeight(17)).toBeLessThanOrEqual(17);
+    expect(timelineLaneHeaderHeight(72)).toBe(30);
+  });
+
+  it('degrades safely when the usable height cannot contain every minimum lane', () => {
+    const heights = allocateTimelineLaneHeights([1, 500, 0], 90, 14);
+    expect(heights).toHaveLength(3);
+    expect(heights.every((height) => height >= 1)).toBe(true);
+    expect(heights.reduce((total, height) => total + height, 0) + 28).toBeCloseTo(90);
   });
 });

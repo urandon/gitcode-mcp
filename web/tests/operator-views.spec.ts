@@ -1626,6 +1626,26 @@ async function mockGraphLayout(page: Page, delayMs = 0) {
   });
 }
 
+async function graphCanvasDrawnWidth(page: Page): Promise<number> {
+  return await page.evaluate(() => {
+    const canvas = document.querySelector('canvas.graph-canvas') as HTMLCanvasElement | null;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) return 0;
+    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let minX = canvas.width;
+    let maxX = -1;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        if (data[(y * width + x) * 4 + 3] === 0) continue;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+      }
+    }
+    if (maxX < minX) return 0;
+    return (maxX - minX + 1) * (canvas.getBoundingClientRect().width / canvas.width);
+  });
+}
+
 test('graph explorer is a bounded semantic Admin view with keyboard and mouse interactions', async ({ page }) => {
   const graphCalls: Array<Record<string, unknown>> = [];
   await mockAdmin(page);
@@ -2039,6 +2059,73 @@ test('graph time layouts fall back truthfully when an old payload has no creatio
   await expect(explorer).toHaveAttribute('data-time-layout', 'none');
 });
 
+test('timeline reserves a node body inside a skewed one-node lifecycle lane', async ({ page }) => {
+  const manyIssueNodes = Array.from({ length: 501 }, (_, index) => {
+    const created = new Date(Date.UTC(2026, 9, 1 + Math.floor(index / 25), 12, index % 60)).toISOString();
+    return {
+      id: `ISSUE-${index + 1}`,
+      kind: 'issue',
+      title: `Timeline lane sample ${index}`,
+      status: index === 0 ? 'open' : 'closed',
+      path: `issues/${index + 1}.md`,
+      created_at: created,
+      updated_at: created,
+    };
+  });
+  const skewedPayload = {
+    ...graphPayload(),
+    nodes: manyIssueNodes,
+    edges: [],
+    counts: {
+      ...graphCounts,
+      nodes: 501,
+      edges: 0,
+      self_mentions: 0,
+      nodes_by_kind: [{ name: 'issue', count: 501 }],
+      edges_by_type: [],
+      edges_by_origin: [],
+    },
+  };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(skewedPayload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await page.getByLabel('Overview layout').selectOption('timeline');
+  const explorer = page.locator('.graph-explorer');
+  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 1 · terminal 500 · unknown 0');
+  await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+});
+
+test('edge layers explain hidden comment-sourced parent edges and can reveal them', async ({ page }) => {
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(graphPayload(), route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  const explorer = page.locator('.graph-explorer');
+  const parentLayer = page.locator('.graph-layer-list label').filter({ hasText: 'parent' });
+  const hiddenLayers = page.locator('.graph-hidden-layers');
+
+  await expect(explorer.locator('.graph-layer-count-explainer')).toHaveText('visible / total');
+  await expect(parentLayer).toContainText('0 / 1');
+  await expect(hiddenLayers).toContainText('No visible edges: parent');
+  await expect(hiddenLayers).toContainText('Parent edges in this graph come from comment nodes');
+  await expect(page.locator('.graph-overlay-top')).toHaveText('3 nodes · 1 edges visible');
+
+  await hiddenLayers.getByRole('button', { name: 'Show comment sources (All + no collapse)' }).click();
+  await expect(page.locator('.graph-scope button').filter({ hasText: 'All' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('checkbox', { name: 'Collapse comments into weighted edges' })).not.toBeChecked();
+  await expect(page.locator('.graph-overlay-top')).toHaveText('4 nodes · 2 edges visible');
+  await expect(parentLayer).toContainText('1 / 1');
+  await expect(hiddenLayers).toHaveCount(0);
+});
+
 test('global sidebar collapse persists across reload and navigation', async ({ page }) => {
   await mockAdmin(page);
   await page.goto('/?view=Overview');
@@ -2080,6 +2167,9 @@ test('Focus graph is separate from sidebar collapse and keeps graph state', asyn
   const stage = page.locator('.graph-stage');
   await page.getByLabel('Overview layout').selectOption('timeline');
   await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(0);
+  const normalDrawnWidth = await graphCanvasDrawnWidth(page);
   const normalWidth = (await stage.boundingBox())!.width;
 
   await page.getByRole('button', { name: 'Collapse navigation' }).click();
@@ -2088,6 +2178,8 @@ test('Focus graph is separate from sidebar collapse and keeps graph state', asyn
   const collapsedWidth = (await stage.boundingBox())!.width;
   const collapsedHeight = (await stage.boundingBox())!.height;
   expect(collapsedWidth).toBeGreaterThan(normalWidth + 100);
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(normalDrawnWidth * 1.25);
+  const collapsedDrawnWidth = await graphCanvasDrawnWidth(page);
 
   await page.getByRole('button', { name: 'Focus graph' }).click();
   await expect(shell).toHaveClass(/graph-focus/);
@@ -2101,6 +2193,7 @@ test('Focus graph is separate from sidebar collapse and keeps graph state', asyn
   const focusedHeight = (await stage.boundingBox())!.height;
   expect(focusedWidth).toBeGreaterThan(collapsedWidth + 100);
   expect(focusedHeight).toBeGreaterThanOrEqual(collapsedHeight);
+  await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(collapsedDrawnWidth * 1.25);
 
   await page.getByRole('button', { name: 'Exit focus' }).click();
   await expect(shell).not.toHaveClass(/graph-focus/);
