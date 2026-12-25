@@ -2100,6 +2100,48 @@ test('timeline reserves a node body inside a skewed dense one-day lifecycle lane
   await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
 });
 
+test('timeline keeps sparse long-range nodes at a perceptible minimum radius', async ({ page }) => {
+  const start = Date.UTC(2024, 0, 1, 12);
+  const longRangeNodes = Array.from({ length: 100 }, (_, index) => {
+    const created = new Date(start + index * 8 * 86_400_000).toISOString();
+    return {
+      id: `ISSUE-${index + 1}`,
+      kind: 'issue',
+      title: `Long-range timeline sample ${index}`,
+      status: 'open',
+      path: `issues/${index + 1}.md`,
+      created_at: created,
+      updated_at: created,
+    };
+  });
+  const longRangePayload = {
+    ...graphPayload(),
+    nodes: longRangeNodes,
+    edges: [],
+    counts: {
+      ...graphCounts,
+      nodes: 100,
+      edges: 0,
+      self_mentions: 0,
+      nodes_by_kind: [{ name: 'issue', count: 100 }],
+      edges_by_type: [],
+      edges_by_origin: [],
+    },
+  };
+  await mockAdmin(page);
+  await page.route('**/api/admin/v1/graph/query', async (route) => {
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(graphResponse(longRangePayload, route.request().postDataJSON())) });
+  });
+  await page.goto('/?view=Caches');
+  await page.getByRole('button', { name: /Example repository/ }).click();
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await page.getByLabel('Overview layout').selectOption('timeline');
+  const explorer = page.locator('.graph-explorer');
+  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 100 · terminal 0 · unknown 0');
+  await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
+  expect(Number(await explorer.getAttribute('data-timeline-min-node-radius'))).toBeGreaterThanOrEqual(1.4);
+});
+
 test('edge layers explain hidden comment-sourced parent edges and can reveal them', async ({ page }) => {
   await mockAdmin(page);
   await page.route('**/api/admin/v1/graph/query', async (route) => {

@@ -333,6 +333,10 @@
     }
     return true;
   });
+  let timelineMinNodeRadius = $derived.by(() => {
+    if (timeLayout?.kind !== 'timeline' || visibleNodes.length === 0) return 0;
+    return Math.min(...visibleNodes.map((node) => node.radius));
+  });
   let rankedVisible = $derived.by(() => [...visibleNodes].sort((a, b) =>
     b.degree - a.degree || a.id.localeCompare(b.id)));
   let topConnected = $derived.by(() => [...allNodes].sort((a, b) =>
@@ -763,10 +767,11 @@
         const columns = Math.max(1, Math.min(6, Math.round(dayWidth / 7)));
         const rows = Math.ceil(group.length / columns);
         const slotHeight = usableHeight / Math.max(1, rows);
-        // Do not force a minimum that can exceed a dense lane's row height.
-        // Containment (including the diamond's 1.14× extent) wins over
-        // legibility for the very dense same-day case; zoom restores detail.
-        const radius = Math.min(9, slotHeight * 0.4, dayWidth / columns * 0.42);
+        // Retain a visibility floor for sparse wide-range timelines, but cap it
+        // by the row's containment budget (including the diamond's 1.14×
+        // extent). Very dense same-day rows zoom for detail instead.
+        const boundedRadius = Math.min(9, slotHeight * 0.4, dayWidth / columns * 0.42);
+        const radius = Math.min(slotHeight * 0.4, Math.max(1.4, boundedRadius));
         const xStart = timelineX(layout, dayStart);
         for (let index = 0; index < group.length; index += 1) {
           const node = group[index];
@@ -1767,7 +1772,8 @@
   data-time-layout={timeLayout?.kind ?? 'none'}
   data-time-field={timeLayout?.kind === 'hilbert' ? 'hsluv' : 'none'}
   data-hilbert-side={timeLayout?.kind === 'hilbert' ? timeLayout.side : undefined}
-  data-timeline-nodes-contained={timeLayout?.kind === 'timeline' ? timelineNodesContained : undefined}>
+  data-timeline-nodes-contained={timeLayout?.kind === 'timeline' ? timelineNodesContained : undefined}
+  data-timeline-min-node-radius={timeLayout?.kind === 'timeline' ? timelineMinNodeRadius.toFixed(2) : undefined}>
   <div class="section-heading">
     <div>
       <p class="section-kicker">BOUNDED CACHE GRAPH</p>
