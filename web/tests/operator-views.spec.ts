@@ -2059,9 +2059,9 @@ test('graph time layouts fall back truthfully when an old payload has no creatio
   await expect(explorer).toHaveAttribute('data-time-layout', 'none');
 });
 
-test('timeline reserves a node body inside a skewed one-node lifecycle lane', async ({ page }) => {
-  const manyIssueNodes = Array.from({ length: 501 }, (_, index) => {
-    const created = new Date(Date.UTC(2026, 9, 1 + Math.floor(index / 25), 12, index % 60)).toISOString();
+test('timeline reserves a node body inside a skewed dense one-day lifecycle lane', async ({ page }) => {
+  const manyIssueNodes = Array.from({ length: 1000 }, (_, index) => {
+    const created = new Date(Date.UTC(2026, 9, 1, 12, index % 60)).toISOString();
     return {
       id: `ISSUE-${index + 1}`,
       kind: 'issue',
@@ -2078,10 +2078,10 @@ test('timeline reserves a node body inside a skewed one-node lifecycle lane', as
     edges: [],
     counts: {
       ...graphCounts,
-      nodes: 501,
+      nodes: 1000,
       edges: 0,
       self_mentions: 0,
-      nodes_by_kind: [{ name: 'issue', count: 501 }],
+      nodes_by_kind: [{ name: 'issue', count: 1000 }],
       edges_by_type: [],
       edges_by_origin: [],
     },
@@ -2095,7 +2095,7 @@ test('timeline reserves a node body inside a skewed one-node lifecycle lane', as
   await page.getByRole('tab', { name: 'Graph' }).click();
   await page.getByLabel('Overview layout').selectOption('timeline');
   const explorer = page.locator('.graph-explorer');
-  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 1 · terminal 500 · unknown 0');
+  await expect(page.locator('.graph-time-summary')).toContainText('Non-terminal 1 · terminal 999 · unknown 0');
   await expect(explorer).toHaveAttribute('data-time-layout', 'timeline');
   await expect(explorer).toHaveAttribute('data-timeline-nodes-contained', 'true');
 });
@@ -2180,6 +2180,7 @@ test('Focus graph is separate from sidebar collapse and keeps graph state', asyn
   expect(collapsedWidth).toBeGreaterThan(normalWidth + 100);
   await expect.poll(() => graphCanvasDrawnWidth(page)).toBeGreaterThan(normalDrawnWidth * 1.25);
   const collapsedDrawnWidth = await graphCanvasDrawnWidth(page);
+  const collapsedZoom = await page.locator('.graph-zoom-readout').textContent();
 
   await page.getByRole('button', { name: 'Focus graph' }).click();
   await expect(shell).toHaveClass(/graph-focus/);
@@ -2208,4 +2209,27 @@ test('Focus graph is separate from sidebar collapse and keeps graph state', asyn
   await expect(shell).toHaveClass(/graph-focus/);
   await page.keyboard.press('f');
   await expect(shell).not.toHaveClass(/graph-focus/);
+
+  const zoomReadout = page.locator('.graph-zoom-readout');
+  const initialZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => zoomReadout.textContent()).not.toBe(initialZoom);
+  const manualZoom = await zoomReadout.textContent();
+  await page.getByRole('button', { name: 'Focus graph' }).click();
+  await expect(shell).toHaveClass(/graph-focus/);
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+  await page.getByRole('button', { name: 'Exit focus' }).click();
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await page.waitForTimeout(250);
+  await expect(zoomReadout).toHaveText(manualZoom!);
+
+  await page.getByRole('button', { name: 'Fit graph to view' }).click();
+  await expect.poll(() => zoomReadout.textContent()).toBe(collapsedZoom);
+  await page.waitForTimeout(100);
+  const refittedDrawnWidth = await graphCanvasDrawnWidth(page);
+  expect(refittedDrawnWidth).toBeGreaterThan(collapsedDrawnWidth * 0.9);
 });

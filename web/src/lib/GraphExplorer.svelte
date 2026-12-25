@@ -217,6 +217,7 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let zoomBehavior: ZoomBehavior<HTMLCanvasElement, unknown> | undefined;
   let transform: ZoomTransform = zoomIdentity;
+  let userAdjustedView = false;
   let width = 0;
   let height = 0;
   let lastResizeWidth = 0;
@@ -762,7 +763,10 @@
         const columns = Math.max(1, Math.min(6, Math.round(dayWidth / 7)));
         const rows = Math.ceil(group.length / columns);
         const slotHeight = usableHeight / Math.max(1, rows);
-        const radius = Math.max(1.4, Math.min(9, slotHeight * 0.4, dayWidth / columns * 0.42));
+        // Do not force a minimum that can exceed a dense lane's row height.
+        // Containment (including the diamond's 1.14× extent) wins over
+        // legibility for the very dense same-day case; zoom restores detail.
+        const radius = Math.min(9, slotHeight * 0.4, dayWidth / columns * 0.42);
         const xStart = timelineX(layout, dayStart);
         for (let index = 0; index < group.length; index += 1) {
           const node = group[index];
@@ -1306,6 +1310,12 @@
       .scale(k)
       .translate(-(minX + maxX) / 2, -(minY + maxY) / 2);
     setTransform(target);
+    userAdjustedView = false;
+  }
+
+  function fitGraphToView(): void {
+    if (phase === 'ready' && timeLayout) layoutCurrentView();
+    fitView();
   }
 
   function setTransform(target: ZoomTransform): void {
@@ -1318,12 +1328,14 @@
   }
 
   function zoomBy(factor: number): void {
+    userAdjustedView = true;
     if (canvas && zoomBehavior) select(canvas).call(zoomBehavior.scaleBy, factor);
   }
 
   function zoomToNode(node: DrawNode): void {
     if (width < 2 || height < 2) return;
     const k = Math.max(transform.k, 1.15);
+    userAdjustedView = true;
     setTransform(zoomIdentity.translate(width / 2, height / 2).scale(k).translate(-node.x, -node.y));
   }
 
@@ -1351,6 +1363,7 @@
     resizeLayoutTimer = window.setTimeout(() => {
       resizeLayoutTimer = undefined;
       if (destroyed || phase !== 'ready') return;
+      if (userAdjustedView) return;
       if (timeLayout) layoutCurrentView();
       scheduleDraw();
       fitView();
@@ -1367,7 +1380,11 @@
   }
 
   function screenRadius(node: DrawNode, k: number): number {
-    return Math.max(node.radius * 0.85, 1.25 / Math.sqrt(Math.max(k, 0.01)));
+    const minimum = 1.25 / Math.sqrt(Math.max(k, 0.01));
+    if (timeLayout?.kind === 'timeline') {
+      return Math.max(node.radius * 0.85, Math.min(minimum, node.radius));
+    }
+    return Math.max(node.radius * 0.85, minimum);
   }
 
   function traceNodeShape(context: CanvasRenderingContext2D, node: DrawNode, radius: number): void {
@@ -1670,6 +1687,7 @@
       .on('zoom', (event) => {
         transform = event.transform;
         zoomPercent = Math.round(event.transform.k * 100);
+        if (event.sourceEvent) userAdjustedView = true;
         scheduleDraw();
       });
     select(currentCanvas).call(zoomBehavior).on('dblclick.zoom', null);
@@ -1687,6 +1705,7 @@
       event.preventDefault();
       const behavior = zoomBehavior;
       if (!behavior) return;
+      userAdjustedView = true;
       const gesture = event as Event & { scale?: number; clientX?: number; clientY?: number };
       const factor = (gesture.scale || 1) / gestureStartScale;
       const rect = currentCanvas.getBoundingClientRect();
@@ -1765,7 +1784,7 @@
   </div>
 
   <div class="graph-focus-bar">
-    {#if focusMode}<p class="helper">Focus graph hides Admin navigation and the entity inspector. Filters, selection, and zoom stay in place.</p>{/if}
+    {#if focusMode}<p class="helper">Focus graph hides Admin navigation and the entity inspector. Filters, selection, and layout stay. A view you have zoomed or panned keeps that view when the canvas changes size.</p>{/if}
     <button type="button" class="graph-focus-toggle" aria-pressed={focusMode} aria-controls="graph-canvas-region"
       title={focusMode ? 'Exit focus graph (F)' : 'Focus graph (F)'} onclick={() => onFocusChange(!focusMode)}>
       {#if focusMode}<Minimize2 size={14} aria-hidden="true" /> Exit focus{:else}<Maximize2 size={14} aria-hidden="true" /> Focus graph{/if}
@@ -1934,7 +1953,7 @@
           <div class="graph-zoom" role="group" aria-label="Graph zoom">
             <button type="button" aria-label="Zoom in" onclick={() => zoomBy(1.35)}>+</button>
             <button type="button" aria-label="Zoom out" onclick={() => zoomBy(1 / 1.35)}>−</button>
-            <button type="button" aria-label="Fit graph to view" onclick={() => fitView()}>Fit</button>
+            <button type="button" aria-label="Fit graph to view" onclick={fitGraphToView}>Fit</button>
           </div>
           <span class="graph-zoom-readout" aria-hidden="true">{zoomPercent}%</span>
         </div>

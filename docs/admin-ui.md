@@ -326,7 +326,10 @@ the repository header/tabs, and the graph entity inspector, widens the graph
 row, and provides its own exit. It does not change the saved sidebar
 preference. Focus keeps the active filter state, layout selector, encoding and
 time-field legends, and selection; exiting restores the full filter controls
-and entity inspector.
+and entity inspector. A resize with an untouched view refits and, for time
+layouts, reflows the graph to the new canvas. Once the operator has zoomed or
+panned, Focus, sidebar collapse, and ordinary window resize retain that view
+instead of silently resetting it; the explicit Fit control still refits.
 
 ## Themes
 
